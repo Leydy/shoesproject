@@ -1,0 +1,100 @@
+app:
+  # Zona horaria para "hoy", vencimientos, caja y fechas de venta (el servidor puede estar en UTC).
+  timezone: ${APP_TIMEZONE:America/Lima}
+  admin:
+    # Usuario inicial (se crea al arrancar si no existe ningún usuario)
+    email: ${ADMIN_EMAIL:admin@shoesproject.pe}
+    password: ${ADMIN_PASSWORD:admin123}
+  superadmin:
+    # Dueño de la plataforma (se crea al arrancar si no existe ningún SUPERADMIN)
+    email: ${SUPERADMIN_EMAIL:superadmin@shoesproject.pe}
+    password: ${SUPERADMIN_PASSWORD:super123}
+  jwt:
+    duration-minutes: 480
+  # Datos públicos de la tienda (vitrina, chatbot, pie de página). Cámbialos por los reales.
+  store:
+    name: ShoesProject
+    slogan: Fardos de zapatillas al por mayor
+    legal-name: ${STORE_LEGAL_NAME:ShoesProject}
+    ruc: ${STORE_RUC:}
+    whatsapp: ${STORE_WHATSAPP:51999999999}
+    phone: ${STORE_PHONE:+51 999 999 999}
+    email: ${STORE_EMAIL:ventas@shoesproject.pe}
+    address: ${STORE_ADDRESS:Av. Ejemplo 123, Lima}
+    hours: Lunes a sábado de 9:00 a 18:00
+    payment-methods:
+      - Yape / Plin
+      - Transferencia BCP / Interbank
+      - Efectivo en tienda
+    shipping: Envíos a todo el Perú por agencia (Shalom, Olva, Marvisur). En Lima, delivery con costo según distrito.
+    reservation-hours: 48
+  # Webhook saliente (n8n u otro). Sin URL = desactivado. Ver README > "Integración con n8n".
+  webhook:
+    url: ${N8N_WEBHOOK_URL:}
+    secret: ${N8N_WEBHOOK_SECRET:}
+    # "*" = todos, o una lista: order.created,reservation.created,inquiry.created
+    events: ${N8N_WEBHOOK_EVENTS:*}
+    max-attempts: 3
+    timeout-seconds: 10
+
+mp:
+  jwt:
+    verify:
+      issuer: shoesproject
+      publickey:
+        location: publicKey.pem
+
+smallrye:
+  jwt:
+    sign:
+      key:
+        location: privateKey.pem
+    new-token:
+      issuer: shoesproject
+
+quarkus:
+  datasource:
+    db-kind: postgresql
+    username: ${DB_USERNAME:postgres}
+    password: ${DB_PASSWORD:postgres}
+    jdbc:
+      url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:shoesproject}
+
+  flyway:
+    migrate-at-start: true
+
+  hibernate-orm:
+    schema-management:
+      strategy: validate
+    log:
+      sql: false
+
+  devservices:
+    enabled: false
+
+  http:
+    port: 8080
+    cors:
+      ~: true
+      origins: "http://localhost:4200"
+      headers: "*"
+      methods: "*"
+
+  smallrye-openapi:
+    path: /openapi
+    security-scheme: jwt
+  swagger-ui:
+    always-include: true
+
+  log:
+    category:
+      "pe.shoesproject": DEBUG
+
+"%test":
+  quarkus:
+    datasource:
+      db-kind: h2
+      username: sa
+      password: ""
+      jdbc:
+        url: jdbc:h2:mem:shoes;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH;DB_CLOSE_DELAY=-1

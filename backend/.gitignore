@@ -1,0 +1,9 @@
+.gradle/
+build/
+.idea
+*.iml
+.vscode
+.env
+# Llaves JWT (se generan con generate-jwt-keys.sh)
+src/main/resources/privateKey.pem
+src/main/resources/publicKey.pem
