@@ -20,15 +20,15 @@ const STATUS_TAG: Record<ReservationStatus, string> = {
 };
 
 const STATUS_LABEL: Record<ReservationStatus, string> = {
-  ACTIVA: 'Activa',
-  CONVERTIDA: 'Convertida',
-  CANCELADA: 'Cancelada',
+  ACTIVA: 'Pendiente',
+  CONVERTIDA: 'Atendida',
+  CANCELADA: 'Anulada',
   VENCIDA: 'Vencida',
 };
 
 const PERIOD_LABEL: Record<Exclude<Period, ''>, string> = { today: 'Hoy', '7d': 'Últimos 7 días', month: 'Este mes' };
 
-/** Reservas hechas desde la tienda: convertir en pedido o cancelar. */
+/** Bandeja de reservas (tienda y chatbot): ver el detalle, marcar como atendida (crea el pedido) o anular. */
 @Component({
   selector: 'app-reservations-page',
   host: { '(document:keydown.escape)': 'onEscape()' },
@@ -38,7 +38,7 @@ const PERIOD_LABEL: Record<Exclude<Period, ''>, string> = { today: 'Hoy', '7d': 
     <div class="mb-6 flex flex-wrap items-end justify-between gap-4">
       <div>
         <h1>Reservas</h1>
-        <p class="mt-1 text-sm text-stone-500">Fardos apartados desde la tienda. Al convertir se crea el pedido; al cancelar o vencer vuelve el stock.</p>
+        <p class="mt-1 text-sm text-stone-500">Reservas de la tienda y del chat. Al marcarla como atendida se crea el pedido; al anularla o vencer vuelve el stock.</p>
       </div>
       <div class="flex gap-2">
         <button class="btn-ghost" appTooltip="Descargar las reservas filtradas en CSV (Excel)" (click)="exportCsv()" [disabled]="!list.total()">
@@ -94,7 +94,7 @@ const PERIOD_LABEL: Record<Exclude<Period, ''>, string> = { today: 'Hoy', '7d': 
             <tr>
               <th><button class="th-sort" (click)="list.toggleSort('createdAt', 'desc')">Código <app-admin-icon [name]="list.sortIcon('createdAt')" cls="h-3.5 w-3.5" /></button></th>
               <th><button class="th-sort" (click)="list.toggleSort('customerName')">Cliente <app-admin-icon [name]="list.sortIcon('customerName')" cls="h-3.5 w-3.5" /></button></th>
-              <th>Fardo</th>
+              <th>Productos</th>
               <th class="text-right"><button class="th-sort ml-auto" (click)="list.toggleSort('total', 'desc')">Total <app-admin-icon [name]="list.sortIcon('total')" cls="h-3.5 w-3.5" /></button></th>
               <th>Estado</th>
               <th><button class="th-sort" (click)="list.toggleSort('expiresAt')">Vence <app-admin-icon [name]="list.sortIcon('expiresAt')" cls="h-3.5 w-3.5" /></button></th>
@@ -121,15 +121,20 @@ const PERIOD_LABEL: Record<Exclude<Period, ''>, string> = { today: 'Hoy', '7d': 
                          [appTooltip]="'Escribir por WhatsApp al ' + r.phone"><app-admin-icon name="phone" cls="h-3.5 w-3.5" /> {{ r.phone }}</a>
                       @if (r.email) { <a class="inline-flex items-center gap-1 hover:text-stone-900" [href]="'mailto:' + r.email" [appTooltip]="'Escribir a ' + r.email"><app-admin-icon name="mail" cls="h-3.5 w-3.5" /></a> }
                     </span>
-                    @if (r.notes) { <span class="mt-0.5 flex items-center gap-1 text-xs italic text-stone-500"><app-admin-icon name="chat" cls="h-3 w-3" /> “{{ r.notes }}”</span> }
+                    @if (r.notes && !fromChat(r)) { <span class="mt-0.5 flex items-center gap-1 text-xs italic text-stone-500"><app-admin-icon name="chat" cls="h-3 w-3" /> “{{ r.notes }}”</span> }
                   </td>
-                  <td>
-                    {{ r.quantity }} × {{ r.baleName }}
-                    <span class="block font-mono text-[11px] text-stone-500">{{ r.baleCode }}</span>
+                  <td class="max-w-[18rem]">
+                    @for (l of r.items.slice(0, 2); track l.baleId) {
+                      <span class="block truncate">{{ l.quantity }} × {{ l.baleName }}</span>
+                    }
+                    @if (r.items.length > 2) {
+                      <button class="text-xs font-semibold text-orange-700 hover:underline" (click)="detail.set(r)">+ {{ r.items.length - 2 }} producto(s) más</button>
+                    }
+                    @if (fromChat(r)) { <span class="tag tag-stone mt-0.5 !text-[10.5px]">💬 Chat</span> }
                   </td>
                   <td class="whitespace-nowrap text-right font-semibold tabular-nums">
                     {{ r.total | currency: 'PEN' : 'S/ ' }}
-                    @if (r.quantity > 1) { <span class="block text-[11px] font-normal text-stone-500">{{ r.unitPrice | currency: 'PEN' : 'S/ ' }} c/u</span> }
+                    <span class="block text-[11px] font-normal text-stone-500">{{ r.quantity }} u.</span>
                   </td>
                   <td>
                     <span class="tag" [class]="statusTag[r.status]">{{ statusLabel[r.status] }}</span>
@@ -141,11 +146,10 @@ const PERIOD_LABEL: Record<Exclude<Period, ''>, string> = { today: 'Hoy', '7d': 
                   </td>
                   <td>
                     <div class="flex justify-end gap-0.5">
+                      <button class="icon-btn" (click)="detail.set(r)" appTooltip="Ver detalle"><app-admin-icon name="eye" cls="h-4 w-4" /></button>
                       @if (r.status === 'ACTIVA') {
-                        <button class="icon-btn hover:!text-emerald-700" (click)="ask.set({ r, kind: 'convert' })" [disabled]="busyId() === r.id" appTooltip="Convertir en pedido"><app-admin-icon name="cart" cls="h-4 w-4" /></button>
-                        <button class="icon-btn icon-btn-danger" (click)="ask.set({ r, kind: 'cancel' })" [disabled]="busyId() === r.id" appTooltip="Cancelar reserva (el stock vuelve)"><app-admin-icon name="x-circle" cls="h-4 w-4" /></button>
-                      } @else {
-                        <span class="text-xs text-stone-400">—</span>
+                        <button class="icon-btn hover:!text-emerald-700" (click)="ask.set({ r, kind: 'convert' })" [disabled]="busyId() === r.id" appTooltip="Marcar como atendida (crea el pedido)"><app-admin-icon name="check-circle" cls="h-4 w-4" /></button>
+                        <button class="icon-btn icon-btn-danger" (click)="ask.set({ r, kind: 'cancel' })" [disabled]="busyId() === r.id" appTooltip="Anular (el stock vuelve)"><app-admin-icon name="x-circle" cls="h-4 w-4" /></button>
                       }
                     </div>
                   </td>
@@ -156,7 +160,7 @@ const PERIOD_LABEL: Record<Exclude<Period, ''>, string> = { today: 'Hoy', '7d': 
                     <div class="flex flex-col items-center gap-2 py-14 text-center" animate.enter="anim-fade-in">
                       <span class="flex h-12 w-12 items-center justify-center rounded-full bg-stone-100 text-stone-400"><app-admin-icon name="bookmark" cls="h-6 w-6" /></span>
                       <p class="font-semibold text-stone-800">{{ chips().length ? 'Ninguna reserva coincide con los filtros' : 'No hay reservas' }}</p>
-                      <p class="text-sm text-stone-500">{{ chips().length ? 'Prueba quitando algún filtro.' : 'Aparecerán cuando un cliente aparte un fardo desde la tienda.' }}</p>
+                      <p class="text-sm text-stone-500">{{ chips().length ? 'Prueba quitando algún filtro.' : 'Aparecerán cuando un cliente reserve desde la tienda o el chat.' }}</p>
                       @if (chips().length) { <button class="btn-ghost mt-2" (click)="clearAll()">Limpiar filtros</button> }
                     </div>
                   </td>
@@ -171,14 +175,65 @@ const PERIOD_LABEL: Record<Exclude<Period, ''>, string> = { today: 'Hoy', '7d': 
       }
     </div>
 
+    @if (detail(); as r) {
+      <div class="fixed inset-0 z-40 flex justify-end" animate.leave="anim-fade-out">
+        <div class="absolute inset-0 bg-stone-900/30" animate.enter="anim-fade-in" (click)="detail.set(null)"></div>
+        <section class="relative flex h-full w-full max-w-lg flex-col bg-white shadow-2xl" animate.enter="anim-drawer-in" role="dialog" aria-modal="true" [attr.aria-label]="'Reserva ' + r.code">
+          <header class="flex items-start justify-between border-b border-stone-200 px-5 py-4">
+            <div>
+              <p class="text-[10.5px] font-semibold uppercase tracking-[0.14em] text-orange-600">Reserva {{ fromChat(r) ? 'desde el chat' : 'desde la tienda' }}</p>
+              <h2 class="font-mono text-lg font-bold text-stone-900">{{ r.code }}</h2>
+              <span class="tag mt-1" [class]="statusTag[r.status]">{{ statusLabel[r.status] }}</span>
+            </div>
+            <button class="icon-btn" (click)="detail.set(null)" aria-label="Cerrar"><app-admin-icon name="x" cls="h-5 w-5" /></button>
+          </header>
+          <div class="flex-1 space-y-5 overflow-y-auto px-5 py-4 text-sm">
+            <div class="grid grid-cols-2 gap-3">
+              <div><p class="text-xs text-stone-500">Cliente</p><p class="font-semibold">{{ r.customerName }}</p><p class="font-mono text-xs text-stone-500">{{ r.documentNumber }}</p></div>
+              <div><p class="text-xs text-stone-500">Celular</p>
+                <a class="font-semibold text-emerald-700 hover:underline" target="_blank" rel="noopener" [href]="'https://wa.me/' + digits(r.phone)">{{ r.phone }}</a>
+                @if (r.email) { <p class="text-xs text-stone-500">{{ r.email }}</p> }
+              </div>
+              <div><p class="text-xs text-stone-500">Fecha</p><p>{{ r.createdAt | date: 'dd/MM/yyyy HH:mm' }}</p></div>
+              <div><p class="text-xs text-stone-500">{{ r.status === 'ACTIVA' ? 'Vence' : 'Vencía' }}</p><p>{{ r.expiresAt | date: 'dd/MM/yyyy HH:mm' }}</p>
+                @if (r.status === 'ACTIVA') { <p class="text-xs font-semibold text-amber-700">{{ remaining(r) }}</p> }
+              </div>
+              @if (r.orderCode) { <div><p class="text-xs text-stone-500">Pedido</p><p class="font-mono font-semibold">{{ r.orderCode }}</p></div> }
+              @if (r.notes) { <div class="col-span-2"><p class="text-xs text-stone-500">Notas</p><p class="italic">“{{ r.notes }}”</p></div> }
+            </div>
+            <table class="w-full text-sm">
+              <thead><tr class="border-b border-stone-200 text-left text-xs text-stone-500"><th class="py-2">Producto</th><th class="py-2 text-right">Cant.</th><th class="py-2 text-right">Precio</th><th class="py-2 text-right">Subtotal</th></tr></thead>
+              <tbody>
+                @for (l of r.items; track l.baleId) {
+                  <tr class="border-b border-stone-100">
+                    <td class="py-2"><span class="font-medium">{{ l.baleName }}</span><span class="block font-mono text-[11px] text-stone-500">{{ l.baleCode }}</span></td>
+                    <td class="py-2 text-right tabular-nums">{{ l.quantity }}</td>
+                    <td class="whitespace-nowrap py-2 pl-3 text-right tabular-nums">{{ l.unitPrice | currency: 'PEN' : 'S/ ' }}</td>
+                    <td class="whitespace-nowrap py-2 text-right font-semibold tabular-nums">{{ l.total | currency: 'PEN' : 'S/ ' }}</td>
+                  </tr>
+                }
+              </tbody>
+              <tfoot><tr><td class="py-2 font-bold" colspan="3">Total ({{ r.quantity }} u.)</td><td class="whitespace-nowrap py-2 text-right text-base font-bold tabular-nums">{{ r.total | currency: 'PEN' : 'S/ ' }}</td></tr></tfoot>
+            </table>
+          </div>
+          @if (r.status === 'ACTIVA') {
+            <footer class="flex justify-end gap-2 border-t border-stone-200 px-5 py-3">
+              <button class="btn-ghost text-red-700" (click)="ask.set({ r, kind: 'cancel' })" [disabled]="busyId() === r.id">Anular</button>
+              <button class="btn-primary" (click)="ask.set({ r, kind: 'convert' })" [disabled]="busyId() === r.id">Marcar como atendida</button>
+            </footer>
+          }
+        </section>
+      </div>
+    }
+
     @if (ask(); as a) {
-      <app-confirm-dialog [title]="a.kind === 'convert' ? 'Convertir en pedido' : 'Cancelar reserva'" [confirmText]="a.kind === 'convert' ? 'Convertir' : 'Cancelar reserva'"
+      <app-confirm-dialog [title]="a.kind === 'convert' ? 'Marcar como atendida' : 'Anular reserva'" [confirmText]="a.kind === 'convert' ? 'Marcar atendida' : 'Anular reserva'"
                           [icon]="a.kind === 'convert' ? 'cart' : 'x-circle'" [danger]="a.kind === 'cancel'" [busy]="busyId() === a.r.id"
                           (cancel)="ask.set(null)" (confirm)="a.kind === 'convert' ? convert(a.r) : cancel(a.r)">
         @if (a.kind === 'convert') {
-          ¿Convertir <b>{{ a.r.code }}</b> en pedido para {{ a.r.customerName }} ({{ a.r.quantity }} × {{ a.r.baleName }}, {{ a.r.total | currency: 'PEN' : 'S/ ' }})?
+          ¿Marcar <b>{{ a.r.code }}</b> de {{ a.r.customerName }} como atendida ({{ a.r.quantity }} u., {{ a.r.total | currency: 'PEN' : 'S/ ' }})? Se crea el pedido con sus {{ a.r.items.length }} producto(s).
         } @else {
-          ¿Cancelar la reserva <b>{{ a.r.code }}</b> de {{ a.r.customerName }}? El stock vuelve al catálogo.
+          ¿Anular la reserva <b>{{ a.r.code }}</b> de {{ a.r.customerName }}? El stock de sus productos vuelve al catálogo.
         }
       </app-confirm-dialog>
     }
@@ -200,10 +255,13 @@ export class ReservationsPage implements OnInit {
   protected readonly loaded = signal(false);
   protected readonly busyId = signal<number | null>(null);
   protected readonly ask = signal<{ r: Reservation; kind: 'convert' | 'cancel' } | null>(null);
+  /** Reserva abierta en el panel de detalle. */
+  protected readonly detail = signal<Reservation | null>(null);
 
   protected readonly list = new ClientList<Reservation, ResSort>({
     items: this.items,
-    text: (r) => [r.code, r.customerName, r.documentNumber, r.phone, r.email, r.baleCode, r.baleName, r.orderCode, r.notes],
+    text: (r) => [r.code, r.customerName, r.documentNumber, r.phone, r.email, r.orderCode, r.notes,
+      ...r.items.flatMap((l) => [l.baleCode, l.baleName])],
     filter: (r) => (!this.status() || r.status === this.status()) && this.inPeriod(r.createdAt),
     sorters: {
       createdAt: (r) => r.createdAt, expiresAt: (r) => r.expiresAt, total: (r) => r.total,
@@ -265,6 +323,10 @@ export class ReservationsPage implements OnInit {
     });
   }
 
+  fromChat(r: Reservation) {
+    return r.notes === 'Reserva desde el chat';
+  }
+
   setStatus(s: ReservationStatus | null) {
     this.status.set(s);
     this.list.reset();
@@ -309,11 +371,11 @@ export class ReservationsPage implements OnInit {
   }
 
   convert(r: Reservation) {
-    this.run(r, this.api.convertReservation(r.id), (x) => `Reserva ${x.code} convertida en el pedido ${x.orderCode}`);
+    this.run(r, this.api.convertReservation(r.id), (x) => `Reserva ${x.code} atendida: pedido ${x.orderCode}`);
   }
 
   cancel(r: Reservation) {
-    this.run(r, this.api.cancelReservation(r.id), (x) => `Reserva ${x.code} cancelada`);
+    this.run(r, this.api.cancelReservation(r.id), (x) => `Reserva ${x.code} anulada`);
   }
 
   private run(r: Reservation, obs: ReturnType<ApiService['cancelReservation']>, msg: (r: Reservation) => string) {
@@ -324,6 +386,7 @@ export class ReservationsPage implements OnInit {
         this.busyId.set(null);
         this.ask.set(null);
         this.toast.ok(msg(x));
+        if (this.detail()?.id === x.id) this.detail.set(x);
         this.load();
       },
       error: (e) => {
