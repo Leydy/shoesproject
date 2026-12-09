@@ -34,6 +34,12 @@ public class StoreAdminController {
         return ApiResponse.success("Reservas", service.reservations(status));
     }
 
+    @GET
+    @Path("/reservations/{id}")
+    public ApiResponse<ReservationResponse> reservation(@PathParam("id") Long id) {
+        return ApiResponse.success("Reserva", service.reservation(id));
+    }
+
     @POST
     @Path("/reservations/{id}/cancel")
     public ApiResponse<ReservationResponse> cancel(@PathParam("id") Long id) {

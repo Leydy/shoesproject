@@ -52,7 +52,12 @@ public final class StoreDtos {
             Long id, String code, Long baleId, String baleCode, String baleName, Integer quantity,
             BigDecimal unitPrice, BigDecimal total, String customerName, String documentNumber, String phone,
             String email, String notes, ReservationStatus status, LocalDateTime expiresAt, String orderCode,
-            LocalDateTime createdAt) {
+            LocalDateTime createdAt, List<ReservationLine> items) {
+    }
+
+    /** Producto de una reserva. */
+    public record ReservationLine(Long baleId, String baleCode, String baleName, String imageUrl, Integer quantity,
+                                  BigDecimal unitPrice, BigDecimal total) {
     }
 
     // ------------------------------------------------------------ consultas

@@ -36,7 +36,8 @@ import java.util.UUID;
 public class StoreService {
 
     private static final Logger LOG = Logger.getLogger(StoreService.class);
-    private static final int MAX_ACTIVE_RESERVATIONS = 3;
+    public static final int MAX_ACTIVE_RESERVATIONS = 3;
+    private static final String RESERVATION = pe.shoesproject.inventory.domain.entities.LotAllocation.RESERVATION;
 
     @Inject
     pe.shoesproject.platform.domain.services.CompanyService companyService;
@@ -69,6 +70,9 @@ public class StoreService {
 
     @Inject
     WebhookPublisher webhooks;
+
+    @Inject
+    pe.shoesproject.pricing.domain.services.PriceListService priceLists;
 
     public StoreInfo info() {
         StoreProfile p = profile();
@@ -149,10 +153,118 @@ public class StoreService {
         r.setEmail(blankToNull(dto.customer().email()));
         r.setNotes(dto.notes());
         r.setExpiresAt(LocalDateTime.now().plusHours(profile().reservationHours()));
+        addLine(r, bale, dto.quantity(), priceLists.storePrice(bale));
         reservationRepository.persistAndFlush(r);
         r.setCode(String.format("RES-%06d", r.getId()));
-        stock.link(lotAllocations, pe.shoesproject.inventory.domain.entities.LotAllocation.RESERVATION, r.getId());
+        stock.link(lotAllocations, RESERVATION, r.getId());
         return emit(WebhookEvents.RESERVATION_CREATED, toDto(r));
+    }
+
+    /** Cuántas reservas activas tiene un DNI/RUC (para avisar antes de pedir el resto de datos). */
+    @Transactional
+    public long activeReservations(String documentNumber) {
+        expireOverdue();
+        return reservationRepository.countActiveByDocument(documentNumber.trim());
+    }
+
+    /**
+     * Reserva varios productos a la vez (chatbot): valida todo antes de tocar el stock, aparta cada producto en
+     * una misma sucursal y guarda el detalle al precio de la tienda. Los errores de validación no anulan la
+     * transacción de quien llama (la conversación se guarda igual).
+     *
+     * @param cart fardo → cantidad, en el orden en que se agregaron
+     */
+    @Transactional(dontRollbackOn = {BusinessException.class, NotFoundException.class})
+    public ReservationResponse reserveCart(CustomerInfo customer, java.util.Map<Long, Integer> cart, String notes) {
+        if (cart.isEmpty()) {
+            throw new BusinessException("Tu pedido está vacío");
+        }
+        String doc = customer.documentNumber().trim();
+        if (activeReservations(doc) >= MAX_ACTIVE_RESERVATIONS) {
+            throw new BusinessException("Ya tienes " + MAX_ACTIVE_RESERVATIONS
+                    + " reservas activas; concrétalas o espera a que venzan");
+        }
+        // Se bloquean en orden de id para no cruzarse con otra reserva o venta simultánea
+        java.util.Map<Long, Bale> locked = new java.util.HashMap<>();
+        for (Long id : new java.util.TreeSet<>(cart.keySet())) {
+            locked.put(id, baleRepository.findByIdOptional(id, LockModeType.PESSIMISTIC_WRITE)
+                    .filter(b -> Boolean.TRUE.equals(b.getActive()))
+                    .orElseThrow(() -> new BusinessException("Uno de los productos ya no está disponible")));
+        }
+        for (var e : cart.entrySet()) {
+            Bale bale = locked.get(e.getKey());
+            int qty = e.getValue();
+            if (qty < 1 || qty > MAX_RESERVATION_QTY) {
+                throw new BusinessException("Puedes reservar de 1 a " + MAX_RESERVATION_QTY + " unidades de " + bale.getName());
+            }
+            if (bale.getStock() < qty) {
+                throw new BusinessException(bale.getStock() == 0 ? bale.getName() + " se acaba de agotar"
+                        : "Solo quedan " + bale.getStock() + " unidades de " + bale.getName());
+            }
+        }
+        Long branchId = stock.branchFor(cart);
+        for (var e : cart.entrySet()) {
+            if (stock.available(e.getKey(), branchId) < e.getValue()) {
+                throw new BusinessException("Tenemos " + locked.get(e.getKey()).getName()
+                        + " repartido en varias tiendas; escríbenos por WhatsApp y te lo juntamos");
+            }
+        }
+
+        java.util.Map<Long, BigDecimal[]> prices = priceLists.storePrices(locked.values());
+        Reservation r = new Reservation();
+        r.setBranchId(branchId);
+        r.setCode("TMP-" + UUID.randomUUID().toString().substring(0, 8));
+        r.setCustomerName(customer.fullName().trim());
+        r.setDocumentNumber(doc);
+        r.setPhone(customer.phone());
+        r.setEmail(blankToNull(customer.email()));
+        r.setNotes(notes);
+        r.setExpiresAt(LocalDateTime.now().plusHours(profile().reservationHours()));
+        List<pe.shoesproject.inventory.domain.entities.LotAllocation> allocations = new java.util.ArrayList<>();
+        for (var e : cart.entrySet()) {
+            Bale bale = locked.get(e.getKey());
+            if (r.getBale() == null) {
+                r.setBale(bale);
+                r.setQuantity(e.getValue());
+            }
+            allocations.addAll(stock.take(bale, branchId, e.getValue()));
+            BigDecimal[] p = prices.get(bale.getId());
+            addLine(r, bale, e.getValue(), p != null ? p[0] : bale.getPrice());
+        }
+        reservationRepository.persistAndFlush(r);
+        r.setCode(String.format("RES-%06d", r.getId()));
+        stock.link(allocations, RESERVATION, r.getId());
+        return emit(WebhookEvents.RESERVATION_CREATED, toDto(r));
+    }
+
+    private static void addLine(Reservation r, Bale bale, int qty, BigDecimal unitPrice) {
+        ReservationItem i = new ReservationItem();
+        i.setReservation(r);
+        i.setBale(bale);
+        i.setQuantity(qty);
+        i.setUnitPrice(unitPrice);
+        i.setTotal(unitPrice.multiply(BigDecimal.valueOf(qty)));
+        r.getItems().add(i);
+    }
+
+    /** Líneas de la reserva; las muy antiguas sin detalle se leen de la cabecera. */
+    static List<ReservationItem> lines(Reservation r) {
+        if (!r.getItems().isEmpty()) {
+            return r.getItems();
+        }
+        ReservationItem i = new ReservationItem();
+        i.setBale(r.getBale());
+        i.setQuantity(r.getQuantity());
+        i.setUnitPrice(r.getBale().getPrice());
+        i.setTotal(r.getBale().getPrice().multiply(BigDecimal.valueOf(r.getQuantity())));
+        return List.of(i);
+    }
+
+    @Transactional
+    public ReservationResponse reservation(Long id) {
+        expireOverdue();
+        return reservationRepository.findByIdOptional(id).map(StoreService::toDto)
+                .orElseThrow(() -> new NotFoundException("Reserva no encontrada: " + id));
     }
 
     @Transactional
@@ -178,7 +290,8 @@ public class StoreService {
         releaseStock(r);
         OrderResponseDto order = orderService.create(new OrderRequestDto(customer.getId(),
                 "Desde reserva " + r.getCode() + (r.getNotes() != null ? " — " + r.getNotes() : ""),
-                List.of(new OrderRequestDto.Item(r.getBale().getId(), r.getQuantity()))), OrderChannel.WEB);
+                lines(r).stream().map(i -> new OrderRequestDto.Item(i.getBale().getId(), i.getQuantity())).toList()),
+                OrderChannel.WEB);
         r.setOrder(orderRepository.findById(order.id()));
         r.setStatus(ReservationStatus.CONVERTIDA);
         return emit(WebhookEvents.RESERVATION_CONVERTED, toDto(r));
@@ -210,10 +323,13 @@ public class StoreService {
     }
 
     private void releaseStock(Reservation r) {
-        Bale bale = baleRepository.findById(r.getBale().getId(), LockModeType.PESSIMISTIC_WRITE);
-        int back = stock.giveBack(pe.shoesproject.inventory.domain.entities.LotAllocation.RESERVATION, r.getId()).getOrDefault(bale.getId(), 0);
-        if (r.getQuantity() > back) {
-            stock.put(bale, r.getBranchId(), r.getQuantity() - back);
+        java.util.Map<Long, Integer> back = stock.giveBack(RESERVATION, r.getId());
+        for (ReservationItem i : lines(r)) {
+            Bale bale = baleRepository.findById(i.getBale().getId(), LockModeType.PESSIMISTIC_WRITE);
+            int returned = back.getOrDefault(bale.getId(), 0);
+            if (i.getQuantity() > returned) {
+                stock.put(bale, r.getBranchId(), i.getQuantity() - returned);
+            }
         }
     }
 
@@ -296,7 +412,7 @@ public class StoreService {
             ReservationResponse dto = toDto(r);
             String msg = dto.orderCode() != null ? "Convertida en el pedido " + dto.orderCode() : r.getNotes();
             return new Tracking("RESERVA", r.getCode(), r.getStatus().name(), r.getCreatedAt(), r.getExpiresAt(),
-                    dto.total(), List.of(r.getQuantity() + " × " + dto.baleName() + " (" + dto.baleCode() + ")"),
+                    dto.total(), dto.items().stream().map(i -> i.quantity() + " × " + i.baleName() + " (" + i.baleCode() + ")").toList(),
                     msg, null, List.of("ACTIVA", "CONVERTIDA"));
         }
         if (c.startsWith("CON-")) {
@@ -312,10 +428,16 @@ public class StoreService {
 
     static ReservationResponse toDto(Reservation r) {
         Bale b = r.getBale();
-        return new ReservationResponse(r.getId(), r.getCode(), b.getId(), b.getCode(), b.getName(), r.getQuantity(),
-                b.getPrice(), b.getPrice().multiply(BigDecimal.valueOf(r.getQuantity())), r.getCustomerName(),
+        List<ReservationLine> items = lines(r).stream().map(i -> new ReservationLine(i.getBale().getId(),
+                i.getBale().getCode(), i.getBale().getName(), i.getBale().getImageUrl(), i.getQuantity(),
+                i.getUnitPrice(), i.getTotal())).toList();
+        BigDecimal total = items.stream().map(ReservationLine::total).reduce(BigDecimal.ZERO, BigDecimal::add);
+        int units = items.stream().mapToInt(ReservationLine::quantity).sum();
+        String name = items.size() > 1 ? b.getName() + " y " + (items.size() - 1) + " más" : b.getName();
+        return new ReservationResponse(r.getId(), r.getCode(), b.getId(), b.getCode(), name, units,
+                items.size() == 1 ? items.get(0).unitPrice() : null, total, r.getCustomerName(),
                 r.getDocumentNumber(), r.getPhone(), r.getEmail(), r.getNotes(), r.getStatus(), r.getExpiresAt(),
-                r.getOrder() != null ? r.getOrder().getCode() : null, r.getCreatedAt());
+                r.getOrder() != null ? r.getOrder().getCode() : null, r.getCreatedAt(), items);
     }
 
     static InquiryResponse toDto(Inquiry i) {

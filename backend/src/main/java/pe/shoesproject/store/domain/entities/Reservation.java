@@ -10,7 +10,7 @@ import pe.shoesproject.shared.entities.AuditableEntity;
 
 import java.time.LocalDateTime;
 
-/** Reserva de un fardo hecha desde la tienda: aparta stock hasta {@code expiresAt}. */
+/** Reserva hecha desde la tienda o el chatbot: aparta el stock de sus productos hasta {@code expiresAt}. */
 @Entity
 @Table(name = "reservations")
 @Getter
@@ -64,6 +64,11 @@ public class Reservation extends AuditableEntity implements pe.shoesproject.shar
 
     @Column(name = "expires_at", nullable = false)
     private LocalDateTime expiresAt;
+
+    /** Productos reservados (la cabecera conserva el primero en bale/quantity). */
+    @OneToMany(mappedBy = "reservation", cascade = CascadeType.ALL, orphanRemoval = true)
+    @OrderBy("id")
+    private java.util.List<ReservationItem> items = new java.util.ArrayList<>();
 
     /** Pedido generado al convertir la reserva. */
     @ManyToOne(fetch = FetchType.LAZY)

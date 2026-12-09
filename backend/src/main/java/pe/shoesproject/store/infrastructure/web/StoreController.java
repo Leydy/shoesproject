@@ -27,6 +27,9 @@ public class StoreController {
     @Inject
     ChatbotService chatbot;
 
+    @Inject
+    pe.shoesproject.store.domain.services.SalesChatService salesChat;
+
     @GET
     @Path("/info")
     public ApiResponse<StoreInfo> info() {
@@ -70,5 +73,13 @@ public class StoreController {
     @Path("/chat")
     public ApiResponse<ChatResponse> chat(@Valid ChatRequest dto) {
         return ApiResponse.success("Asistente", chatbot.reply(dto.message()));
+    }
+
+    /** Chatbot de ventas guiado: una vuelta de conversación (estado y pedido en curso guardados por sesión). */
+    @POST
+    @Path("/chat/session")
+    public ApiResponse<pe.shoesproject.store.application.dto.SalesChatDtos.ChatTurn> salesChat(
+            @Valid pe.shoesproject.store.application.dto.SalesChatDtos.ChatTurnRequest dto) {
+        return ApiResponse.success("Asistente de ventas", salesChat.handle(dto.sessionId(), dto.message()));
     }
 }
