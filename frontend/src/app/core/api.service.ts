@@ -29,6 +29,7 @@ import {
   BaleRequest,
   Category,
   ChatReply,
+  ChatTurn,
   CheckoutRequest,
   Customer,
   Inquiry,
@@ -483,8 +484,15 @@ export class ApiService {
   chat(message: string) {
     return this.post<ChatReply>('/store/chat', { message });
   }
+  /** Chatbot de ventas: sin sessionId abre una conversación; mensaje vacío repite el paso actual. */
+  salesChat(sessionId: string | null, message: string) {
+    return this.post<ChatTurn>('/store/chat/session', { sessionId, message });
+  }
 
   // ---- Reservas y consultas (panel)
+  reservation(id: number) {
+    return this.get<Reservation>(`/reservations/${id}`);
+  }
   reservations(status: ReservationStatus | null = null) {
     return this.get<Reservation[]>('/reservations', { status });
   }

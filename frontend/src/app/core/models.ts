@@ -442,6 +442,18 @@ export interface Reservation {
   expiresAt: string;
   orderCode?: string;
   createdAt: string;
+  /** Productos de la reserva (las del chatbot pueden tener varios). */
+  items: ReservationLine[];
+}
+
+export interface ReservationLine {
+  baleId: number;
+  baleCode: string;
+  baleName: string;
+  imageUrl?: string | null;
+  quantity: number;
+  unitPrice: number;
+  total: number;
 }
 
 export interface ReservationRequest {
@@ -489,6 +501,40 @@ export interface Tracking {
   message?: string;
   answer?: string;
   steps: string[];
+}
+
+// ---- Chatbot de ventas guiado (POST /store/chat/session)
+export type ChatTurnType = 'TEXT' | 'PRODUCTS' | 'CART' | 'SUMMARY' | 'CONFIRMATION';
+export interface ChatOption {
+  label: string;
+  value: string;
+}
+export interface ChatCartLine {
+  baleId: number;
+  code: string;
+  name: string;
+  imageUrl?: string | null;
+  quantity: number;
+  stock: number;
+  unitPrice: number;
+  total: number;
+}
+export interface ChatCart {
+  items: ChatCartLine[];
+  units: number;
+  total: number;
+}
+export interface ChatTurn {
+  sessionId: string;
+  state: string;
+  type: ChatTurnType;
+  text: string;
+  options: ChatOption[];
+  products: Bale[];
+  cart: ChatCart;
+  customer?: { fullName: string; documentNumber?: string | null; phone?: string | null } | null;
+  reservation?: Reservation | null;
+  input: 'TEXT' | 'NUMBER' | 'TEL';
 }
 
 export interface ChatReply {
