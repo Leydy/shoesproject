@@ -91,9 +91,20 @@ export interface AppRole {
   active: boolean;
   moduleCount: number;
   userCount: number;
+  /** Rol del sistema (ADMIN, VENDEDOR…): compartido, la empresa no lo modifica. */
+  system: boolean;
+  /** Permisos de API que otorga: ADMIN, VENDEDOR o SUPERADMIN. */
+  accessLevel: string;
 }
 
 export type RoleRequest = Pick<AppRole, 'code' | 'name' | 'description' | 'active'>;
+
+/** Opciones del menú que se pueden dar a un rol; basicIds = las que alcanzan con nivel VENDEDOR. */
+export interface AssignableModules {
+  groups: MenuGroup[];
+  options: MenuOption[];
+  basicIds: number[];
+}
 
 export interface MenuGroup {
   id: number;

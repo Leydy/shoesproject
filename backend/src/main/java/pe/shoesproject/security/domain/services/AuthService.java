@@ -11,6 +11,7 @@ import pe.shoesproject.security.application.dto.AuthResponseDto;
 import pe.shoesproject.security.application.dto.ChangePasswordDto;
 import pe.shoesproject.security.application.dto.LoginRequestDto;
 import pe.shoesproject.security.domain.entities.User;
+
 import pe.shoesproject.security.domain.repositories.UserRepository;
 import pe.shoesproject.shared.exceptions.BusinessException;
 import pe.shoesproject.shared.exceptions.NotFoundException;
@@ -23,6 +24,9 @@ import java.util.Set;
 public class AuthService {
 
     @Inject
+    RoleService roleService;
+
+    @Inject
     UserRepository userRepository;
 
     @Inject
@@ -31,6 +35,7 @@ public class AuthService {
     @ConfigProperty(name = "app.jwt.duration-minutes", defaultValue = "480")
     long durationMinutes;
 
+    @Transactional
     public AuthResponseDto login(LoginRequestDto dto) {
         User user = userRepository.findByEmail(dto.email())
                 .filter(u -> Boolean.TRUE.equals(u.getActive()))
@@ -58,7 +63,9 @@ public class AuthService {
         long seconds = Duration.ofMinutes(durationMinutes).toSeconds();
         var jwt = Jwt.upn(user.getEmail())
                 .subject(String.valueOf(user.getId()))
-                .groups(roles)
+                // Roles de empresa: se agrega el nivel (VENDEDOR/ADMIN) que reconocen los endpoints
+                .groups(roleService.jwtGroups(user.getRoles().stream().filter(r -> Boolean.TRUE.equals(r.getActive())).toList()))
+                .claim(AccessGuard.CLAIM_ROLES, new java.util.ArrayList<>(roles))
                 .claim("name", user.getFullName());
         if (user.getCompanyId() != null) {
             jwt.claim(pe.shoesproject.shared.tenant.TenantContext.CLAIM_COMPANY, user.getCompanyId());

@@ -29,19 +29,25 @@ public class UserController {
     @Inject
     JsonWebToken jwt;
 
+    @Inject
+    pe.shoesproject.security.domain.services.AccessGuard access;
+
     @GET
     public ApiResponse<List<UserResponseDto>> list(@QueryParam("q") String q) {
+        access.require("/admin/users");
         return ApiResponse.success("Usuarios", service.findAll(q));
     }
 
     @GET
     @Path("/{id}")
     public ApiResponse<UserResponseDto> get(@PathParam("id") Long id) {
+        access.require("/admin/users");
         return ApiResponse.success("Usuario", service.findById(id));
     }
 
     @POST
     public Response create(@Valid UserRequestDto dto) {
+        access.require("/admin/users");
         return Response.status(Response.Status.CREATED)
                 .entity(ApiResponse.success("Usuario creado", service.create(dto)))
                 .build();
@@ -50,12 +56,14 @@ public class UserController {
     @PUT
     @Path("/{id}")
     public ApiResponse<UserResponseDto> update(@PathParam("id") Long id, @Valid UserRequestDto dto) {
+        access.require("/admin/users");
         return ApiResponse.success("Usuario actualizado", service.update(id, dto, jwt.getName()));
     }
 
     @DELETE
     @Path("/{id}")
     public ApiResponse<Void> delete(@PathParam("id") Long id) {
+        access.require("/admin/users");
         service.delete(id, jwt.getName());
         return ApiResponse.success("Usuario eliminado", null);
     }

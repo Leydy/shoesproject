@@ -33,6 +33,9 @@ public class AuthController {
     @Inject
     JsonWebToken jwt;
 
+    @Inject
+    pe.shoesproject.security.domain.services.AccessGuard access;
+
     @POST
     @Path("/login")
     @PermitAll
@@ -47,12 +50,12 @@ public class AuthController {
         return ApiResponse.success("Usuario actual", authService.me(jwt.getName()));
     }
 
-    /** Menú lateral según los roles que trae el JWT. */
+    /** Menú lateral según los roles asignados al usuario (sin los niveles derivados). */
     @GET
     @Path("/menu")
     @Authenticated
     public ApiResponse<List<MenuDto>> menu() {
-        return ApiResponse.success("Menú", menuService.menuForRoles(jwt.getGroups()));
+        return ApiResponse.success("Menú", menuService.menuForRoles(access.realRoles()));
     }
 
     @PUT

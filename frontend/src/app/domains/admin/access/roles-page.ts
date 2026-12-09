@@ -1,6 +1,5 @@
 import { Component, computed, inject, OnInit, signal, WritableSignal } from '@angular/core';
 import { FormBuilder, FormsModule, ReactiveFormsModule, Validators } from '@angular/forms';
-import { forkJoin } from 'rxjs';
 import { ApiService, errorMessage } from '../../../core/api.service';
 import { AuthService } from '../../../core/auth/auth.service';
 import { downloadCsv } from '../../../core/csv';
@@ -26,7 +25,7 @@ type FilterKey = 'q' | 'active' | 'usage';
     <div class="mb-6 flex flex-wrap items-end justify-between gap-4">
       <div>
         <h1>Roles y accesos</h1>
-        <p class="mt-1 text-sm text-stone-500">Agrupa permisos por puesto y elige qué opciones del menú ve cada rol.</p>
+        <p class="mt-1 text-sm text-stone-500">Crea roles por puesto (cajero, almacenero…), elige qué opciones del menú ve cada uno y asígnalos en <b>Usuarios</b>.</p>
       </div>
       <div class="flex gap-2">
         <button class="btn-ghost" appTooltip="Descargar los roles filtrados en CSV (Excel)" (click)="exportCsv()" [disabled]="!list.total()">
@@ -98,8 +97,13 @@ type FilterKey = 'q' | 'active' | 'usage';
                   <tr animate.enter="anim-rise-in" [style.animation-delay.ms]="i * 25" [class.row-off]="!r.active"
                       class="cursor-pointer" [class.bg-stone-100]="selected()?.id === r.id" (click)="select(r)">
                     <td>
-                      <span class="font-mono text-[13px] font-semibold tracking-wide text-stone-900">{{ r.code }}</span>
-                      <span class="block text-xs text-stone-500">{{ r.name }}{{ r.description ? ' — ' + r.description : '' }}</span>
+                      <span class="flex flex-wrap items-center gap-1.5">
+                        <span class="font-semibold text-stone-900">{{ r.name }}</span>
+                        @if (r.system) { <span class="tag tag-stone !text-[10.5px]" appTooltip="Rol del sistema: compartido, no se modifica">Sistema</span> }
+                        <span class="tag !text-[10.5px]" [class]="r.accessLevel === 'VENDEDOR' ? 'tag-blue' : 'tag-violet'"
+                              [appTooltip]="'Nivel de permisos: ' + levelLabel(r.accessLevel)">{{ levelLabel(r.accessLevel) }}</span>
+                      </span>
+                      <span class="block font-mono text-[11px] text-stone-500">{{ r.code }}{{ r.description ? ' — ' + r.description : '' }}</span>
                     </td>
                     <td class="text-right tabular-nums" [class.text-amber-700]="!r.moduleCount">{{ r.moduleCount }}</td>
                     <td class="text-right tabular-nums" [class.text-stone-400]="!r.userCount">{{ r.userCount }}</td>
@@ -112,8 +116,10 @@ type FilterKey = 'q' | 'active' | 'usage';
                     <td>
                       <div class="flex justify-end gap-0.5" (click)="$event.stopPropagation()">
                         <button class="icon-btn" [class.text-stone-900]="selected()?.id === r.id" (click)="select(r)" appTooltip="Ver y editar accesos"><app-admin-icon name="shield" cls="h-4 w-4" /></button>
-                        <button class="icon-btn" (click)="edit(r)" appTooltip="Editar rol"><app-admin-icon name="pencil" cls="h-4 w-4" /></button>
-                        @if (r.code !== 'ADMIN') {
+                        @if (canEdit(r)) {
+                          <button class="icon-btn" (click)="edit(r)" appTooltip="Editar rol"><app-admin-icon name="pencil" cls="h-4 w-4" /></button>
+                        }
+                        @if (canEdit(r) && r.code !== 'ADMIN' && r.code !== 'SUPERADMIN') {
                           <button class="icon-btn" [class.text-emerald-700]="!r.active" (click)="toggleActive(r)" [disabled]="busyId() === r.id"
                                   [appTooltip]="r.active ? 'Desactivar rol' : 'Activar rol'"><app-admin-icon name="power" cls="h-4 w-4" /></button>
                           <button class="icon-btn icon-btn-danger" (click)="toDelete.set(r)" [appTooltip]="r.userCount ? 'Tiene usuarios asignados' : 'Eliminar rol'"><app-admin-icon name="trash" cls="h-4 w-4" /></button>
@@ -149,17 +155,31 @@ type FilterKey = 'q' | 'active' | 'usage';
           <div class="mb-4 flex flex-wrap items-center gap-2">
             <div class="min-w-0 flex-1">
               <p class="text-[10.5px] font-semibold uppercase tracking-[0.14em] text-orange-600">Accesos</p>
-              <p class="text-lg font-bold text-stone-900">{{ role.code }} <span class="text-sm font-normal text-stone-500">· {{ role.name }}</span></p>
+              <p class="text-lg font-bold text-stone-900">{{ role.name }} <span class="font-mono text-sm font-normal text-stone-500">· {{ role.code }}</span></p>
               <p class="text-xs text-stone-500">Marca las opciones del menú que verá este rol. {{ checked().size }} de {{ totalOptions() }} seleccionadas.</p>
             </div>
-            <button class="btn-ghost" (click)="setAll(true)" appTooltip="Marcar todas las opciones">Todo</button>
-            <button class="btn-ghost" (click)="setAll(false)" appTooltip="Quitar todas las opciones">Nada</button>
-            <button class="btn-primary" [disabled]="!dirty() || savingAccess()" (click)="saveAccess()">
-              @if (savingAccess()) { <span class="h-4 w-4 rounded-full border-2 border-white/40 border-t-white anim-spin"></span> }
-              @else { <app-admin-icon name="check" cls="h-4 w-4" /> }
-              Guardar accesos
-            </button>
+            @if (canEdit(role)) {
+              <button class="btn-ghost" (click)="setAll(true)" appTooltip="Marcar todas las opciones">Todo</button>
+              <button class="btn-ghost" (click)="setAll(false)" appTooltip="Quitar todas las opciones">Nada</button>
+              <button class="btn-primary" [disabled]="!dirty() || savingAccess()" (click)="saveAccess()">
+                @if (savingAccess()) { <span class="h-4 w-4 rounded-full border-2 border-white/40 border-t-white anim-spin"></span> }
+                @else { <app-admin-icon name="check" cls="h-4 w-4" /> }
+                Guardar accesos
+              </button>
+            }
           </div>
+          @if (!canEdit(role)) {
+            <p class="mb-3 flex items-center gap-2 rounded border border-stone-200 bg-stone-50 p-2.5 text-xs text-stone-700">
+              <app-admin-icon name="shield" cls="h-4 w-4" /> Rol del sistema: sus accesos los define la plataforma. Crea un rol propio para elegir otros accesos.
+            </p>
+          } @else if (!role.system) {
+            <p class="mb-3 flex items-start gap-2 rounded border p-2.5 text-xs" [class]="previewLevel() === 'VENDEDOR' ? 'border-sky-200 bg-sky-50 text-sky-900' : 'border-violet-200 bg-violet-50 text-violet-900'">
+              <app-admin-icon name="shield" cls="h-4 w-4 shrink-0" />
+              <span>Nivel de permisos: <b>{{ levelLabel(previewLevel()) }}</b>.
+                {{ previewLevel() === 'VENDEDOR' ? 'Todas sus opciones son de vendedor.' : 'Incluye opciones de administrador (marcadas con ★): el usuario podrá usar esas funciones.' }}
+                Los usuarios con este rol deben volver a entrar para ver los cambios.</span>
+            </p>
+          }
           @if (dirty()) {
             <p class="mb-3 flex items-center gap-2 rounded border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-900" animate.enter="anim-scale-in">
               <app-admin-icon name="warning" cls="h-4 w-4" /> Hay cambios sin guardar.
@@ -169,15 +189,16 @@ type FilterKey = 'q' | 'active' | 'usage';
             @for (g of tree(); track g.group.id) {
               <div class="rounded border border-stone-200 p-3" [class.opacity-60]="!g.group.active">
                 <label class="mb-2 flex items-center gap-2 text-sm font-bold text-stone-900">
-                  <input type="checkbox" [checked]="groupState(g) === 'all'" [indeterminate]="groupState(g) === 'some'" (change)="toggleGroup(g)" />
+                  <input type="checkbox" [checked]="groupState(g) === 'all'" [indeterminate]="groupState(g) === 'some'" (change)="toggleGroup(g)" [disabled]="!canEdit(role)" />
                   <app-admin-icon [group]="g.group.title" cls="h-4 w-4 text-stone-500" />
                   {{ g.group.title }}{{ g.group.active ? '' : ' (inactivo)' }}
                 </label>
                 @for (o of g.options; track o.id) {
                   <label class="flex items-center gap-2 py-1 pl-6 text-sm" [class.text-stone-400]="!o.active">
-                    <input type="checkbox" [checked]="checked().has(o.id)" (change)="toggle(o.id)" />
+                    <input type="checkbox" [checked]="checked().has(o.id)" (change)="toggle(o.id)" [disabled]="!canEdit(role)" />
                     <app-admin-icon [link]="o.link" cls="h-4 w-4 text-stone-400" />
                     {{ o.title }}
+                    @if (!basic().has(o.id)) { <span class="text-[11px] text-violet-600" appTooltip="Opción de administrador">★</span> }
                     <code class="ml-auto text-[11px] text-stone-400">{{ o.link }}</code>
                   </label>
                 } @empty {
@@ -204,19 +225,20 @@ type FilterKey = 'q' | 'active' | 'usage';
           <header class="flex items-start justify-between border-b border-stone-200 px-5 py-4">
             <div>
               <p class="text-[10.5px] font-semibold uppercase tracking-[0.14em] text-orange-600">{{ editingId() ? 'Editar rol' : 'Nuevo rol' }}</p>
-              <h2 class="text-lg font-bold text-stone-900">{{ form.value.code || 'Rol' }}</h2>
+              <h2 class="text-lg font-bold text-stone-900">{{ form.value.name || 'Rol' }}</h2>
             </div>
             <button type="button" class="icon-btn" appTooltip="Cerrar (Esc)" (click)="resetForm()"><app-admin-icon name="x" cls="h-5 w-5" /></button>
           </header>
           <div class="flex-1 space-y-4 overflow-y-auto px-5 py-5">
             <div>
-              <label class="label" for="ro-code">Código *</label>
-              <input id="ro-code" class="input font-mono uppercase" placeholder="ej. ALMACEN" formControlName="code" />
-              @if (form.controls.code.touched && form.controls.code.invalid) { <p class="mt-1 text-xs text-red-600">Solo letras, números y guion bajo.</p> }
+              <label class="label" for="ro-name">Nombre *</label>
+              <input id="ro-name" class="input" placeholder="ej. Cajero de tienda" formControlName="name" />
             </div>
             <div>
-              <label class="label" for="ro-name">Nombre *</label>
-              <input id="ro-name" class="input" formControlName="name" />
+              <label class="label" for="ro-code">Código {{ superAdmin() ? '*' : '(opcional)' }}</label>
+              <input id="ro-code" class="input font-mono uppercase" placeholder="ej. CAJERO" formControlName="code" [readonly]="!superAdmin() && !!editingId()" />
+              @if (form.controls.code.touched && form.controls.code.invalid) { <p class="mt-1 text-xs text-red-600">Solo letras, números y guion bajo.</p> }
+              @else if (!superAdmin()) { <p class="mt-1 text-xs text-stone-500">{{ editingId() ? 'El código no cambia.' : 'Si lo dejas vacío se arma con el nombre.' }}</p> }
             </div>
             <div>
               <label class="label" for="ro-desc">Descripción</label>
@@ -331,12 +353,26 @@ export class RolesPage implements OnInit {
     ];
   });
 
+  readonly superAdmin = computed(() => this.auth.isSuperAdmin());
+  /** Opciones que alcanzan con nivel VENDEDOR (las demás son de administrador). */
+  readonly basic = signal(new Set<number>());
+  /** Nivel que tendrá el rol con los accesos marcados ahora. */
+  readonly previewLevel = computed(() => ([...this.checked()].every((id) => this.basic().has(id)) ? 'VENDEDOR' : 'ADMIN'));
+
   readonly form = inject(FormBuilder).nonNullable.group({
-    code: ['', [Validators.required, Validators.pattern(/^[A-Za-z0-9_]+$/)]],
+    code: ['', [Validators.pattern(/^[A-Za-z0-9_]*$/)]],
     name: ['', Validators.required],
     description: [''],
     active: [true],
   });
+
+  canEdit(r: AppRole) {
+    return this.superAdmin() || !r.system;
+  }
+
+  levelLabel(l: string) {
+    return l === 'VENDEDOR' ? 'Vendedor' : l === 'SUPERADMIN' ? 'Plataforma' : 'Administrador';
+  }
 
   ngOnInit() {
     this.loadMenu();
@@ -349,10 +385,11 @@ export class RolesPage implements OnInit {
   }
 
   private loadMenu() {
-    forkJoin({ g: this.api.menuGroups(), o: this.api.menuOptions() }).subscribe({
-      next: ({ g, o }) => {
-        this.groups.set(g);
-        this.options.set(o);
+    this.api.roleAssignableModules().subscribe({
+      next: (m) => {
+        this.groups.set(m.groups);
+        this.options.set(m.options);
+        this.basic.set(new Set(m.basicIds));
       },
       error: (e) => this.error.set(errorMessage(e)),
     });
@@ -454,9 +491,9 @@ export class RolesPage implements OnInit {
       next: (ids) => {
         this.savingAccess.set(false);
         this.setChecked(new Set(ids), true);
-        this.toast.ok(`Accesos de ${role.code} guardados`);
+        this.toast.ok(`Accesos de ${role.name} guardados`);
         this.loadRoles();
-        if (this.auth.hasRole(role.code)) this.auth.loadMenu(true).subscribe();
+        this.auth.loadMenu(true).subscribe();
       },
       error: (e) => {
         this.savingAccess.set(false);
@@ -477,7 +514,7 @@ export class RolesPage implements OnInit {
     this.form.reset({ code: '', name: '', description: '', active: true });
     this.formError.set(null);
     this.showForm.set(true);
-    setTimeout(() => document.getElementById('ro-code')?.focus(), 250);
+    setTimeout(() => document.getElementById('ro-name')?.focus(), 250);
   }
 
   edit(r: AppRole) {
@@ -500,10 +537,11 @@ export class RolesPage implements OnInit {
     const isNew = !this.editingId();
     const v = this.form.getRawValue();
     this.api.saveRole(v, this.editingId() ?? undefined).subscribe({
-      next: () => {
+      next: (saved) => {
         this.saving.set(false);
         this.resetForm();
-        this.toast.ok(isNew ? `Rol ${v.code.toUpperCase()} creado` : `Rol ${v.code.toUpperCase()} actualizado`);
+        if (isNew) this.select(saved);
+        this.toast.ok(isNew ? `Rol «${v.name}» creado: ahora elige sus accesos` : `Rol «${v.name}» actualizado`);
         this.loadRoles();
       },
       error: (e) => {
@@ -518,7 +556,7 @@ export class RolesPage implements OnInit {
     this.api.saveRole({ code: r.code, name: r.name, description: r.description, active: !r.active }, r.id).subscribe({
       next: () => {
         this.busyId.set(null);
-        this.toast.ok(`Rol ${r.code} ${r.active ? 'desactivado' : 'activado'}`);
+        this.toast.ok(`Rol «${r.name}» ${r.active ? 'desactivado' : 'activado'}`);
         this.loadRoles();
       },
       error: (e) => {
@@ -538,7 +576,7 @@ export class RolesPage implements OnInit {
           this.selected.set(null);
           this.setChecked(new Set(), true);
         }
-        this.toast.ok(`Rol ${r.code} eliminado`);
+        this.toast.ok(`Rol «${r.name}» eliminado`);
         this.loadRoles();
       },
       error: (e) => {

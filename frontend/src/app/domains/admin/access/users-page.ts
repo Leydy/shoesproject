@@ -44,7 +44,7 @@ type FilterKey = 'q' | 'active' | 'role' | 'branch';
         </select>
         <select class="input w-auto" [ngModel]="role()" (ngModelChange)="setFilter(role, $event)" aria-label="Rol">
           <option value="">Todos los roles</option>
-          @for (r of roles(); track r.id) { <option [value]="'' + r.id">{{ r.code }} · {{ r.name }}</option> }
+          @for (r of roles(); track r.id) { <option [value]="'' + r.id">{{ r.name }}</option> }
         </select>
         @if (branch.multi()) {
           <select class="input w-auto" [ngModel]="branchF()" (ngModelChange)="setFilter(branchF, $event)" aria-label="Sucursal">
@@ -110,7 +110,7 @@ type FilterKey = 'q' | 'active' | 'role' | 'branch';
                   }
                   <td>
                     <span class="flex flex-wrap gap-1">
-                      @for (r of u.roles; track r.id) { <span class="tag tag-blue">{{ r.code }}</span> }
+                      @for (r of u.roles; track r.id) { <span class="tag tag-blue" [appTooltip]="r.code">{{ r.name }}</span> }
                       @empty { <span class="text-stone-400">—</span> }
                     </span>
                   </td>
@@ -200,7 +200,8 @@ type FilterKey = 'q' | 'active' | 'role' | 'branch';
                          [class.border-stone-900]="selectedRoles().has(r.id)" [class.bg-stone-50]="selectedRoles().has(r.id)"
                          [class.border-stone-200]="!selectedRoles().has(r.id)" [class.opacity-60]="!r.active">
                     <input type="checkbox" [checked]="selectedRoles().has(r.id)" (change)="toggleRole(r.id)" />
-                    <span><b>{{ r.code }}</b> · {{ r.name }}{{ r.active ? '' : ' (inactivo)' }}</span>
+                    <span><b>{{ r.name }}</b> <span class="font-mono text-[11px] text-stone-400">{{ r.code }}</span>{{ r.active ? '' : ' (inactivo)' }}
+                      <span class="block text-[11px] text-stone-500">{{ r.system ? 'Rol del sistema' : 'Rol de tu empresa' }} · nivel {{ r.accessLevel === 'VENDEDOR' ? 'vendedor' : 'administrador' }} · {{ r.moduleCount }} acceso(s)</span></span>
                   </label>
                 }
               </div>

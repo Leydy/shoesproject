@@ -30,6 +30,7 @@ import {
   Category,
   ChatReply,
   ChatTurn,
+  AssignableModules,
   CashDayReport,
   CheckoutRequest,
   Customer,
@@ -441,6 +442,9 @@ export class ApiService {
   }
   deleteRole(id: number) {
     return this.delete(`/roles/${id}`);
+  }
+  roleAssignableModules() {
+    return this.get<AssignableModules>('/roles/assignable-modules');
   }
   roleModules(id: number) {
     return this.get<number[]>(`/roles/${id}/modules`);

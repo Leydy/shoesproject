@@ -19,7 +19,7 @@ import java.util.List;
 @Path("/api/v1/roles")
 @Produces(MediaType.APPLICATION_JSON)
 @Consumes(MediaType.APPLICATION_JSON)
-@RolesAllowed(Roles.SUPERADMIN)
+@RolesAllowed({Roles.SUPERADMIN, Roles.ADMIN})
 @Tag(name = "Roles y accesos")
 public class RoleController {
 
@@ -27,27 +27,36 @@ public class RoleController {
     RoleService service;
 
     @Inject
-    io.quarkus.security.identity.SecurityIdentity identity;
+    pe.shoesproject.security.domain.services.AccessGuard access;
 
-    /** El admin de una empresa también lo usa para asignar roles a sus usuarios (sin ver SUPERADMIN). */
+    private static final String ROLES = "/admin/roles";
+    private static final String USERS = "/admin/users";
+
+    /** Roles visibles: el superadmin ve todos; una empresa, ADMIN y VENDEDOR más los suyos (también para asignarlos a usuarios). */
     @GET
-    @RolesAllowed({Roles.SUPERADMIN, Roles.ADMIN})
     public ApiResponse<List<RoleResponseDto>> list() {
-        List<RoleResponseDto> roles = service.findAll();
-        if (!identity.hasRole(Roles.SUPERADMIN)) {
-            roles = roles.stream().filter(r -> !Roles.SUPERADMIN.equals(r.code())).toList();
-        }
-        return ApiResponse.success("Roles", roles);
+        access.require(ROLES, USERS);
+        return ApiResponse.success("Roles", service.findAll());
+    }
+
+    /** Opciones del menú que se pueden asignar a un rol (las del rol ADMIN, para las empresas). */
+    @GET
+    @Path("/assignable-modules")
+    public ApiResponse<pe.shoesproject.security.domain.services.RoleService.AssignableModules> assignable() {
+        access.require(ROLES);
+        return ApiResponse.success("Accesos asignables", service.assignable());
     }
 
     @GET
     @Path("/{id}")
     public ApiResponse<RoleResponseDto> get(@PathParam("id") Long id) {
+        access.require(ROLES, USERS);
         return ApiResponse.success("Rol", service.findById(id));
     }
 
     @POST
     public Response create(@Valid RoleRequestDto dto) {
+        access.require(ROLES);
         return Response.status(Response.Status.CREATED)
                 .entity(ApiResponse.success("Rol creado", service.create(dto)))
                 .build();
@@ -56,12 +65,14 @@ public class RoleController {
     @PUT
     @Path("/{id}")
     public ApiResponse<RoleResponseDto> update(@PathParam("id") Long id, @Valid RoleRequestDto dto) {
+        access.require(ROLES);
         return ApiResponse.success("Rol actualizado", service.update(id, dto));
     }
 
     @DELETE
     @Path("/{id}")
     public ApiResponse<Void> delete(@PathParam("id") Long id) {
+        access.require(ROLES);
         service.delete(id);
         return ApiResponse.success("Rol eliminado", null);
     }
@@ -70,12 +81,14 @@ public class RoleController {
     @GET
     @Path("/{id}/modules")
     public ApiResponse<List<Long>> modules(@PathParam("id") Long id) {
+        access.require(ROLES);
         return ApiResponse.success("Accesos del rol", service.findModuleIds(id));
     }
 
     @PUT
     @Path("/{id}/modules")
     public ApiResponse<List<Long>> updateModules(@PathParam("id") Long id, @Valid RoleModulesDto dto) {
+        access.require(ROLES);
         return ApiResponse.success("Accesos actualizados", service.updateModules(id, dto));
     }
 }

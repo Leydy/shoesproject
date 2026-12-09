@@ -119,6 +119,10 @@ public class UserService {
         if (roles.stream().anyMatch(r -> Roles.SUPERADMIN.equals(r.getCode()))) {
             throw new BusinessException("El rol SUPERADMIN es solo de la plataforma");
         }
+        Long cid = tenant.requireCompanyId();
+        if (roles.stream().anyMatch(r -> r.getCompanyId() != null && !r.getCompanyId().equals(cid))) {
+            throw new NotFoundException("Algún rol indicado no existe");
+        }
         user.setRoles(new HashSet<>(roles));
         // Sucursal donde trabaja (vacío = la principal; el ADMIN puede cambiar de sucursal desde el panel)
         if (dto.branchId() != null) {
@@ -137,7 +141,7 @@ public class UserService {
     private UserResponseDto toDto(User u) {
         List<UserResponseDto.RoleRef> roles = u.getRoles().stream()
                 .sorted(Comparator.comparing(Role::getCode))
-                .map(r -> new UserResponseDto.RoleRef(r.getId(), r.getCode(), r.getName()))
+                .map(r -> new UserResponseDto.RoleRef(r.getId(), r.displayCode(), r.getName()))
                 .toList();
         return new UserResponseDto(u.getId(), u.getEmail(), u.getFullName(), Boolean.TRUE.equals(u.getActive()),
                 roles, u.getCreatedAt(), u.getBranchId(),
