@@ -23,6 +23,8 @@ public interface CatalogMapper {
 
     @Mapping(target = "categoryId", source = "category.id")
     @Mapping(target = "categoryName", source = "category.name")
+    @Mapping(target = "storePrice", ignore = true)
+    @Mapping(target = "minPrice", ignore = true)
     BaleResponseDto toDto(Bale bale);
 
     List<BaleResponseDto> toBaleDtos(List<Bale> bales);

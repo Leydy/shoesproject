@@ -1,21 +1,31 @@
 import { CurrencyPipe, DatePipe } from '@angular/common';
-import { Component, computed, effect, inject, input, OnInit, signal, untracked } from '@angular/core';
-import { FormArray, FormBuilder, FormsModule, ReactiveFormsModule, Validators } from '@angular/forms';
+import { Component, computed, DestroyRef, inject, input, OnInit, signal } from '@angular/core';
+import { FormArray, FormBuilder, FormGroup, FormsModule, ReactiveFormsModule, Validators } from '@angular/forms';
 import { RouterLink } from '@angular/router';
+import { forkJoin, of, switchMap } from 'rxjs';
 import { ApiService, errorMessage } from '../../../core/api.service';
-import { localIso, todayIso } from '../../../core/dates';
+import { downloadCsv } from '../../../core/csv';
+import { todayIso } from '../../../core/dates';
 import {
   Bale,
   DOCUMENT_TYPES,
   Installment,
   InstallmentStatus,
-  PAYMENT_METHODS,
-  PaymentCondition,
+  PaymentMethodConfig,
   Purchase,
-  PURCHASE_STATUSES,
+  PurchaseFilter,
+  PurchasePage,
+  PurchaseSort,
+  PurchaseStats,
   PurchaseStatus,
   Supplier,
+  TaxAffectation,
 } from '../../../core/models';
+import { distinctOperations, operationAvailable, operationError, operationRequired } from '../../../core/validators/payments';
+import { Autocomplete } from '../../../shared/ui/autocomplete';
+import { Tooltip } from '../../../shared/ui/tooltip';
+import { AdminIcon } from '../admin-icon';
+import { PurchaseForm } from './purchase-form';
 
 export const PURCHASE_STATUS_STYLE: Record<PurchaseStatus, string> = {
   PENDIENTE: 'bg-amber-100 text-amber-800',
@@ -44,577 +54,1142 @@ export function installmentLabel(c: { status: InstallmentStatus; daysOverdue?: n
   }
 }
 
-type Every = 'MES' | 'QUINCENA' | 'SEMANA';
-interface PlanRow {
-  dueDate: string;
-  amount: number;
-}
-
 const today = todayIso;
 
-/** Fecha ISO + n periodos. Por mes respeta el fin de mes (31 ene → 28/29 feb). */
-function addPeriods(iso: string, n: number, every: Every): string {
-  const [y, m, d] = iso.split('-').map(Number);
-  if (every === 'MES') {
-    const target = new Date(Date.UTC(y, m - 1 + n, 1));
-    const last = new Date(Date.UTC(target.getUTCFullYear(), target.getUTCMonth() + 1, 0)).getUTCDate();
-    target.setUTCDate(Math.min(d, last));
-    return target.toISOString().slice(0, 10);
-  }
-  return new Date(Date.UTC(y, m - 1, d + n * (every === 'QUINCENA' ? 15 : 7))).toISOString().slice(0, 10);
-}
+type FilterKey = keyof PurchaseFilter;
 
-/** Reparte el total en n cuotas iguales; los céntimos que sobran van a la última. */
-function buildPlan(total: number, n: number, first: string, every: Every): PlanRow[] {
-  if (!first || !(n >= 1) || n > 36 || total <= 0) return [];
-  const cents = Math.round(total * 100);
-  const base = Math.floor(cents / n);
-  return Array.from({ length: n }, (_, k) => ({
-    dueDate: addPeriods(first, k, every),
-    amount: (k === n - 1 ? cents - base * (n - 1) : base) / 100,
-  }));
+const EMPTY_FILTER: PurchaseFilter = {
+  q: '', supplierId: null, status: '', condition: '', documentType: '', from: '', to: '', due: '',
+  minTotal: null, maxTotal: null, balance: '', baleId: null, paymentMethodId: null, lot: '',
+};
+
+const STATUS_LABEL: Record<PurchaseStatus, string> = { PENDIENTE: 'Pendiente', PARCIAL: 'Pago parcial', PAGADA: 'Pagada', ANULADA: 'Anulada' };
+const STATUS_TAG: Record<PurchaseStatus, string> = { PENDIENTE: 'tag-amber', PARCIAL: 'tag-blue', PAGADA: 'tag-green', ANULADA: 'tag-stone' };
+const STATUS_DOT: Record<PurchaseStatus, string> = { PENDIENTE: 'bg-amber-500', PARCIAL: 'bg-blue-500', PAGADA: 'bg-emerald-500', ANULADA: 'bg-stone-400' };
+const DUE_LABEL = { OVERDUE: 'Vencidas', SOON: 'Vencen en 7 días', LATER: 'Vencen después' } as const;
+const DOC_LABEL = (d: string) => d.replace('_', ' ').toLowerCase().replace(/^\w/, (c) => c.toUpperCase());
+
+/** Fecha local desplazada n días (AAAA-MM-DD). */
+function isoOffset(days: number) {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
 @Component({
   selector: 'app-purchases-page',
-  imports: [ReactiveFormsModule, FormsModule, CurrencyPipe, DatePipe, RouterLink],
+  host: { '(document:keydown.escape)': 'onEscape()' },
+  imports: [ReactiveFormsModule, FormsModule, CurrencyPipe, DatePipe, RouterLink, AdminIcon, Tooltip, Autocomplete, PurchaseForm],
   template: `
-    <div class="mb-6 flex flex-wrap items-center justify-between gap-3">
+    <!-- Encabezado -->
+    <div class="mb-6 flex flex-wrap items-end justify-between gap-4">
       <div>
-        <h1 class="text-2xl font-bold">Compras</h1>
-        <p class="text-sm text-slate-500">Lo que compras entra a tu stock. Si pagas al crédito, lo divides en cuotas y te avisamos cuándo pagar.</p>
+        <h1>Compras</h1>
+        <p class="mt-1 text-sm text-stone-500">Lo que compras entra a tu stock. Si pagas al crédito, lo divides en cuotas y te avisamos cuándo pagar.</p>
       </div>
-      @if (!showForm()) { <button class="btn-primary" (click)="newPurchase()">+ Registrar compra</button> }
+      @if (!showForm()) {
+        <div class="flex gap-2">
+          <button class="btn-ghost" appTooltip="Descargar las compras filtradas en CSV (Excel)" (click)="exportCsv()" [disabled]="exporting() || !total()">
+            @if (exporting()) { <span class="h-4 w-4 rounded-full border-2 border-stone-300 border-t-stone-700 anim-spin"></span> }
+            @else { <app-admin-icon name="download" cls="h-4 w-4" /> }
+            Exportar
+          </button>
+          <button class="btn-primary" (click)="newPurchase()"><app-admin-icon name="plus" cls="h-4 w-4" /> Registrar compra</button>
+        </div>
+      }
     </div>
-
-    @if (message()) { <p class="mb-4 rounded-lg bg-green-50 p-2 text-sm text-green-700">{{ message() }}</p> }
 
     <!-- ====================== Nueva compra ====================== -->
     @if (showForm()) {
-      <form class="card mb-6 space-y-4 p-4" [formGroup]="form" (ngSubmit)="save()">
-        <div class="grid gap-3 md:grid-cols-4">
-          <div class="md:col-span-2">
-            <label class="label">Proveedor *</label>
-            <select class="input" formControlName="supplierId" (change)="onSupplier()">
-              <option [ngValue]="0" disabled>Selecciona…</option>
-              @for (s of activeSuppliers(); track s.id) { <option [ngValue]="s.id">{{ s.name }} · {{ s.documentNumber }}</option> }
-            </select>
-            @if (!activeSuppliers().length) { <a routerLink="/admin/suppliers" class="text-xs text-brand-700 underline">Primero registra un proveedor</a> }
-          </div>
-          <div>
-            <label class="label">Comprobante *</label>
-            <select class="input" formControlName="documentType">
-              @for (d of documentTypes; track d) { <option [value]="d">{{ d.replace('_', ' ') }}</option> }
-            </select>
-          </div>
-          <div><label class="label">Serie-número</label><input class="input" formControlName="documentNumber" placeholder="F001-000123" /></div>
-          <div><label class="label">Fecha de emisión *</label><input class="input" type="date" formControlName="issueDate" [max]="todayStr" (change)="onSupplier()" /></div>
+      <app-purchase-form (saved)="onCreated($event)" (cancelled)="showForm.set(false)" animate.leave="anim-fade-out" />
+    } @else {
+    <div animate.enter="anim-fade-in">
 
-          <div class="md:col-span-3">
-            <span class="label">Condición de pago *</span>
-            <div class="flex gap-2">
-              @for (c of conditions; track c) {
-                <button type="button" class="btn flex-1 border" (click)="setCondition(c)"
-                        [class]="form.controls.paymentCondition.value === c ? 'border-brand-500 bg-brand-50 text-brand-700' : 'border-slate-300'">
-                  {{ c === 'CONTADO' ? '💵 Al contado' : '🗓️ Al crédito' }}
-                </button>
-              }
-            </div>
-          </div>
-          @if (form.controls.paymentCondition.value === 'CONTADO') {
-            <div><label class="label">Medio de pago *</label>
-              <select class="input" formControlName="paymentMethod">
-                @for (m of methods; track m) { <option [value]="m">{{ m.replace('_', ' / ') }}</option> }
-              </select></div>
-            <div><label class="label">N.° operación</label><input class="input" formControlName="paymentReference" /></div>
+    <!-- Indicadores (al hacer clic filtran) -->
+    <div class="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
+      @for (k of kpis(); track k.key; let i = $index) {
+        <button type="button" class="card kpi text-left" [class.kpi-on]="k.on" (click)="k.apply()" [appTooltip]="k.tip"
+                animate.enter="anim-rise-in" [style.animation-delay.ms]="i * 50">
+          <span class="flex items-center justify-between">
+            <span class="text-[10.5px] font-semibold uppercase tracking-[0.1em] text-stone-500">{{ k.label }}</span>
+            <app-admin-icon [name]="k.icon" cls="h-4 w-4 text-stone-400" />
+          </span>
+          @if (stats()) {
+            <span class="mt-2 block text-2xl font-bold tracking-tight" [class]="k.color">{{ k.value }}</span>
+          } @else {
+            <span class="skeleton mt-3 block h-6 w-20"></span>
           }
-        </div>
-
-        @if (form.controls.paymentCondition.value === 'CREDITO') {
-          <div class="rounded-2xl border border-brand-100 bg-brand-50/40 p-4">
-            <p class="mb-3 font-semibold text-brand-700">🗓️ ¿Cómo le vas a pagar al proveedor?</p>
-            <div class="grid gap-3 sm:grid-cols-3">
-              <div>
-                <label class="label">Número de cuotas</label>
-                <div class="flex items-center gap-2">
-                  <button type="button" class="btn-ghost border border-slate-300 px-3" (click)="stepCount(-1)">−</button>
-                  <input class="input text-center text-lg font-bold" type="number" min="1" max="36" formControlName="installmentCount" />
-                  <button type="button" class="btn-ghost border border-slate-300 px-3" (click)="stepCount(1)">+</button>
-                </div>
-              </div>
-              <div><label class="label">{{ count() > 1 ? 'Primera cuota vence el' : 'Vence el' }}</label>
-                <input class="input" type="date" formControlName="dueDate" [min]="form.controls.issueDate.value" /></div>
-              @if (count() > 1) {
-                <div><label class="label">Cada</label>
-                  <select class="input" formControlName="every">
-                    <option value="MES">mes</option><option value="QUINCENA">15 días</option><option value="SEMANA">semana</option>
-                  </select></div>
-              }
-            </div>
-
-            @if (plan().length) {
-              <div class="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                @for (c of plan(); track $index; let i = $index) {
-                  <div class="flex items-center gap-2 rounded-xl bg-white p-2 shadow-sm">
-                    <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-brand-100 text-sm font-bold text-brand-700">{{ i + 1 }}</span>
-                    <input class="input py-1 text-sm" type="date" [ngModel]="c.dueDate" [ngModelOptions]="{ standalone: true }" (ngModelChange)="editPlan(i, 'dueDate', $event)" />
-                    <input class="input w-28 py-1 text-right text-sm" type="number" step="0.01" min="0.01" [ngModel]="c.amount" [ngModelOptions]="{ standalone: true }" (ngModelChange)="editPlan(i, 'amount', $event)" />
-                  </div>
-                }
-              </div>
-              <p class="mt-2 text-sm" [class.text-red-600]="!planOk()" [class.text-slate-500]="planOk()">
-                @if (planOk()) { ✓ Las cuotas suman {{ planSum() | currency: 'PEN' : 'S/' }}. Puedes cambiar fechas o montos si el proveedor te dio otro calendario. }
-                @else { Las cuotas suman {{ planSum() | currency: 'PEN' : 'S/' }} y la compra es de {{ formTotal() + formIgv() | currency: 'PEN' : 'S/' }}. Ajusta los montos. }
-              </p>
-            }
-          </div>
-        }
-
-        <div>
-          <span class="label">Detalle</span>
-          <table class="table">
-            <thead><tr><th>Fardo</th><th class="w-28">Cantidad</th><th class="w-40">Costo unit. sin IGV</th><th class="w-32 text-right">Subtotal</th><th class="w-10"></th></tr></thead>
-            <tbody formArrayName="items">
-              @for (row of items.controls; track $index; let i = $index) {
-                <tr [formGroupName]="i">
-                  <td>
-                    <select class="input" formControlName="baleId">
-                      <option [ngValue]="0" disabled>Selecciona un fardo…</option>
-                      @for (b of bales(); track b.id) {
-                        <option [ngValue]="b.id" [disabled]="!opened().has(b.id)">
-                          {{ b.code }} · {{ b.name }}{{ opened().has(b.id) ? '' : ' (sin saldo inicial)' }}
-                        </option>
-                      }
-                    </select>
-                  </td>
-                  <td><input class="input" type="number" min="1" formControlName="quantity" /></td>
-                  <td><input class="input" type="number" min="0.01" step="0.01" formControlName="unitCost" /></td>
-                  <td class="text-right font-semibold">{{ (row.value.quantity ?? 0) * (row.value.unitCost ?? 0) | currency: 'PEN' : 'S/' }}</td>
-                  <td><button type="button" class="btn-ghost text-red-600" (click)="items.removeAt(i)" [disabled]="items.length === 1">✕</button></td>
-                </tr>
-                @if (hasLots(row.value.baleId)) {
-                  <tr [formGroupName]="i" class="bg-lilac-100/30">
-                    <td colspan="5">
-                      <div class="flex flex-wrap items-center gap-2 text-sm">
-                        <span class="font-semibold text-lilac-600">🔖 Lote</span>
-                        <input class="input w-44 py-1 font-mono uppercase" formControlName="lotCode" placeholder="Se genera solo" />
-                        <span class="ml-2 text-slate-500">Vence el</span>
-                        <input class="input w-44 py-1" type="date" formControlName="expiresAt" [min]="form.controls.issueDate.value" />
-                        <span class="text-xs text-slate-400">(opcional)</span>
-                      </div>
-                    </td>
-                  </tr>
-                }
-              }
-            </tbody>
-          </table>
-          <div class="mt-2 flex items-center justify-between">
-            <button type="button" class="btn-ghost border border-slate-300" (click)="addItem()">+ Agregar fardo</button>
-            <p class="text-right">
-              <span class="text-sm text-slate-500">Valor sin IGV {{ formTotal() | currency: 'PEN' : 'S/' }}
-                @if (isInvoice()) { + IGV 18 % {{ formIgv() | currency: 'PEN' : 'S/' }} }</span><br />
-              <span class="text-lg font-extrabold">Total a pagar: {{ formTotal() + formIgv() | currency: 'PEN' : 'S/' }}</span>
-            </p>
-          </div>
-          @if (bales().length && opened().size < bales().length) {
-            <p class="mt-2 text-xs text-amber-700">Los fardos sin saldo inicial no se pueden comprar hasta abrir su kardex en
-              <a routerLink="/admin/kardex" class="underline">Kardex valorizado</a>.</p>
-          }
-        </div>
-
-        <textarea class="input" rows="2" formControlName="notes" placeholder="Notas (opcional)"></textarea>
-        @if (error()) { <p class="rounded-lg bg-red-50 p-2 text-sm text-red-700">{{ error() }}</p> }
-        <div class="flex gap-2">
-          <button class="btn-primary" [disabled]="form.invalid || busy() || !planOk()">{{ busy() ? 'Registrando…' : 'Registrar compra' }}</button>
-          <button type="button" class="btn-ghost" (click)="showForm.set(false)">Cancelar</button>
-        </div>
-      </form>
-    }
-
-    <!-- ====================== Filtros y lista ====================== -->
-    <div class="mb-3 flex flex-wrap items-end gap-2 text-sm">
-      <select class="input w-56" [(ngModel)]="fSupplier" (ngModelChange)="load()">
-        <option [ngValue]="null">Todos los proveedores</option>
-        @for (s of suppliers(); track s.id) { <option [ngValue]="s.id">{{ s.name }}</option> }
-      </select>
-      <select class="input w-40" [(ngModel)]="fStatus" (ngModelChange)="load()">
-        <option [ngValue]="null">Todo estado</option>
-        @for (s of statuses; track s) { <option [ngValue]="s">{{ s }}</option> }
-      </select>
-      <select class="input w-40" [(ngModel)]="fCondition" (ngModelChange)="load()">
-        <option [ngValue]="null">Contado y crédito</option>
-        <option value="CONTADO">Contado</option><option value="CREDITO">Crédito</option>
-      </select>
-      <input class="input w-40" type="date" [(ngModel)]="fFrom" (change)="load()" title="Desde" />
-      <input class="input w-40" type="date" [(ngModel)]="fTo" (change)="load()" title="Hasta" />
-      <span class="ml-auto text-slate-500">{{ list().length }} compras · {{ listTotal() | currency: 'PEN' : 'S/' }}</span>
+          <span class="mt-1 block text-xs text-stone-500">{{ k.sub }}</span>
+        </button>
+      }
     </div>
 
-    <div class="grid gap-6" [class.xl:grid-cols-[1fr_28rem]]="selected()">
-      <div class="card overflow-x-auto">
-        <table class="table">
-          <thead><tr><th>Código</th><th>Emisión</th><th>Proveedor</th><th>Comprobante</th><th>Condición</th><th class="text-right">Total</th><th class="text-right">Saldo</th><th>Estado</th></tr></thead>
+    <!-- Barra de filtros -->
+    <div class="card mb-4">
+      <div class="flex flex-wrap items-center gap-2 p-3">
+        <div class="relative min-w-64 flex-1">
+          <app-admin-icon name="search" cls="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-stone-400" />
+          <input class="input pl-9 pr-9" placeholder="Código, comprobante, proveedor, RUC, n.° operación o lote"
+                 [ngModel]="search()" (ngModelChange)="onSearch($event)" aria-label="Buscar compras" />
+          @if (search()) {
+            <button class="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-stone-400 hover:text-stone-700"
+                    appTooltip="Limpiar búsqueda" (click)="onSearch('', true)" animate.enter="anim-fade-in" animate.leave="anim-fade-out">
+              <app-admin-icon name="x" cls="h-4 w-4" />
+            </button>
+          }
+        </div>
+
+        <div class="w-64">
+          <app-autocomplete [items]="suppliers()" [label]="supplierLabel" [sublabel]="supplierSub" placeholder="Todos los proveedores"
+                            [ngModel]="filter().supplierId" (ngModelChange)="set('supplierId', $event)" />
+        </div>
+        <select class="input w-auto" [ngModel]="filter().status" (ngModelChange)="set('status', $event)" aria-label="Estado">
+          <option value="">Todos los estados</option>
+          @for (s of statuses; track s) { <option [value]="s">{{ statusLabel[s] }}</option> }
+        </select>
+        <select class="input w-auto" [ngModel]="filter().condition" (ngModelChange)="set('condition', $event)" aria-label="Condición">
+          <option value="">Contado y crédito</option>
+          <option value="CONTADO">Al contado</option>
+          <option value="CREDITO">Al crédito</option>
+        </select>
+
+        <button class="btn-ghost" [class.adv-on]="showAdvanced()" (click)="showAdvanced.set(!showAdvanced())"
+                [appTooltip]="showAdvanced() ? 'Ocultar filtros avanzados' : 'Fechas, vencimiento, saldo, comprobante, importe, fardo, forma de pago y lote'"
+                [attr.aria-expanded]="showAdvanced()">
+          <app-admin-icon name="funnel" cls="h-4 w-4" /> Más filtros
+          @if (advancedCount()) {
+            <span class="rounded-full bg-stone-900 px-1.5 text-[10px] font-semibold leading-4 text-white" animate.enter="anim-pop-in">{{ advancedCount() }}</span>
+          }
+        </button>
+
+        <div class="ml-auto flex items-center gap-2">
+          <label class="text-xs text-stone-500" for="pp-sort">Ordenar</label>
+          <select id="pp-sort" class="input w-auto" [ngModel]="sortKey()" (ngModelChange)="setSortKey($event)">
+            <option value="issueDate:desc">Más recientes</option>
+            <option value="issueDate:asc">Más antiguas</option>
+            <option value="dueDate:asc">Vencen primero</option>
+            <option value="balance:desc">Mayor saldo</option>
+            <option value="total:desc">Mayor importe</option>
+            <option value="total:asc">Menor importe</option>
+            <option value="supplier:asc">Proveedor (A–Z)</option>
+            <option value="code:desc">Código</option>
+          </select>
+          <button class="icon-btn" appTooltip="Recargar" (click)="reload()">
+            <app-admin-icon name="swap" cls="h-4 w-4" [class.anim-spin]="loading()" />
+          </button>
+        </div>
+      </div>
+
+      <!-- Filtros avanzados -->
+      @if (showAdvanced()) {
+        <div class="grid gap-4 border-t border-stone-100 px-3 py-4 sm:grid-cols-2 lg:grid-cols-4" animate.enter="anim-expand-in" animate.leave="anim-collapse-out">
+          <div class="sm:col-span-2">
+            <span class="label">Fecha de emisión</span>
+            <div class="flex flex-wrap items-center gap-2">
+              <input class="input w-40" type="date" aria-label="Emitidas desde" [ngModel]="filter().from" (ngModelChange)="set('from', $event ?? '')" />
+              <span class="text-stone-400">–</span>
+              <input class="input w-40" type="date" aria-label="Emitidas hasta" [ngModel]="filter().to" (ngModelChange)="set('to', $event ?? '')" />
+              <div class="flex gap-1">
+                @for (r of ranges; track r.label) {
+                  <button type="button" class="quick" [class.quick-on]="filter().from === r.from() && filter().to === r.to()" (click)="setRange(r.from(), r.to())">{{ r.label }}</button>
+                }
+              </div>
+            </div>
+            @if (dateError()) { <p class="mt-1 text-xs text-red-600" animate.enter="anim-rise-in">«Desde» no puede ser posterior a «Hasta».</p> }
+          </div>
+          <div class="sm:col-span-2">
+            <span class="label">Vencimiento</span>
+            <div class="seg">
+              <button type="button" [class.seg-on]="!filter().due" (click)="set('due', '')">Todos</button>
+              <button type="button" [class.seg-on]="filter().due === 'OVERDUE'" (click)="set('due', 'OVERDUE')">Vencidas</button>
+              <button type="button" [class.seg-on]="filter().due === 'SOON'" (click)="set('due', 'SOON')">Próximos 7 días</button>
+              <button type="button" [class.seg-on]="filter().due === 'LATER'" (click)="set('due', 'LATER')">Más adelante</button>
+            </div>
+          </div>
+          <div>
+            <span class="label">Saldo</span>
+            <div class="seg">
+              <button type="button" [class.seg-on]="!filter().balance" (click)="set('balance', '')">Todos</button>
+              <button type="button" [class.seg-on]="filter().balance === 'WITH'" (click)="set('balance', 'WITH')">Por pagar</button>
+              <button type="button" [class.seg-on]="filter().balance === 'WITHOUT'" (click)="set('balance', 'WITHOUT')">Pagadas</button>
+            </div>
+          </div>
+          <div>
+            <label class="label" for="pp-doc">Comprobante</label>
+            <select id="pp-doc" class="input" [ngModel]="filter().documentType" (ngModelChange)="set('documentType', $event)">
+              <option value="">Todos</option>
+              @for (d of documentTypes; track d) { <option [value]="d">{{ docLabel(d) }}</option> }
+            </select>
+          </div>
+          <div class="sm:col-span-2">
+            <span class="label">Importe total (S/)</span>
+            <div class="flex items-center gap-2">
+              <input class="input" type="number" min="0" step="0.01" placeholder="Desde" aria-label="Importe desde"
+                     [ngModel]="filter().minTotal" (ngModelChange)="setAmount('minTotal', $event)" />
+              <span class="text-stone-400">–</span>
+              <input class="input" type="number" min="0" step="0.01" placeholder="Hasta" aria-label="Importe hasta"
+                     [ngModel]="filter().maxTotal" (ngModelChange)="setAmount('maxTotal', $event)" />
+            </div>
+            @if (amountError()) { <p class="mt-1 text-xs text-red-600" animate.enter="anim-rise-in">«Desde» no puede ser mayor que «Hasta».</p> }
+          </div>
+          <div>
+            <span class="label">Fardo comprado</span>
+            <app-autocomplete [items]="bales()" [label]="baleLabel" [sublabel]="baleSub" placeholder="Cualquier fardo"
+                              [ngModel]="filter().baleId" (ngModelChange)="set('baleId', $event)" />
+          </div>
+          <div>
+            <label class="label" for="pp-pm">Pagada con</label>
+            <select id="pp-pm" class="input" [ngModel]="filter().paymentMethodId" (ngModelChange)="set('paymentMethodId', $event)">
+              <option [ngValue]="null">Cualquier forma de pago</option>
+              @for (m of allMethods(); track m.id) { <option [ngValue]="m.id">{{ m.name }}</option> }
+            </select>
+          </div>
+          <div>
+            <label class="label" for="pp-lot">Lote</label>
+            <input id="pp-lot" class="input font-mono uppercase" placeholder="L-000123" [ngModel]="lotSearch()" (ngModelChange)="onLot($event)" />
+          </div>
+        </div>
+      }
+
+      <!-- Filtros aplicados -->
+      @if (chips().length) {
+        <div class="flex flex-wrap items-center gap-2 border-t border-stone-100 px-3 py-2.5" animate.enter="anim-expand-in" animate.leave="anim-collapse-out">
+          <span class="text-xs text-stone-500">Filtros:</span>
+          @for (c of chips(); track c.key) {
+            <span class="filter-chip" animate.enter="anim-pop-in" animate.leave="anim-scale-out">
+              {{ c.label }}
+              <button type="button" [appTooltip]="'Quitar filtro «' + c.label + '»'" (click)="clear(c.keys)">
+                <app-admin-icon name="x" cls="h-3 w-3" />
+              </button>
+            </span>
+          }
+          <button type="button" class="text-xs font-semibold text-stone-700 underline underline-offset-2 hover:text-stone-950" (click)="clearAll()">Limpiar todo</button>
+        </div>
+      }
+    </div>
+
+    @if (message()) {
+      <div class="mb-4 flex items-center gap-2 rounded border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800" animate.enter="anim-rise-in" animate.leave="anim-fade-out" role="status">
+        <app-admin-icon name="check-circle" cls="h-4 w-4" /> {{ message() }}
+        <button class="ml-auto text-emerald-700 hover:text-emerald-900" appTooltip="Cerrar" (click)="message.set(null)"><app-admin-icon name="x" cls="h-4 w-4" /></button>
+      </div>
+    }
+    @if (error() && !selected()) {
+      <div class="mb-4 flex items-center gap-2 rounded border border-red-200 bg-red-50 p-3 text-sm text-red-800" animate.enter="anim-scale-in" animate.leave="anim-fade-out" role="alert">
+        <app-admin-icon name="warning" cls="h-4 w-4" /> {{ error() }}
+        <button class="ml-auto text-red-700 hover:text-red-900" appTooltip="Cerrar" (click)="error.set(null)"><app-admin-icon name="x" cls="h-4 w-4" /></button>
+      </div>
+    }
+
+    <!-- Tabla -->
+    <div class="card relative overflow-hidden">
+      @if (loading() && data()) { <div class="loading-bar" animate.enter="anim-fade-in" animate.leave="anim-fade-out"></div> }
+      <div class="overflow-x-auto">
+        <table class="table" [class.opacity-60]="loading() && data()">
+          <thead>
+            <tr>
+              <th><button class="th-sort" (click)="toggleSort('code')" appTooltip="Ordenar por código">Código <app-admin-icon [name]="sortIcon('code')" cls="h-3.5 w-3.5" /></button></th>
+              <th><button class="th-sort" (click)="toggleSort('issueDate')" appTooltip="Ordenar por fecha de emisión">Emisión <app-admin-icon [name]="sortIcon('issueDate')" cls="h-3.5 w-3.5" /></button></th>
+              <th><button class="th-sort" (click)="toggleSort('supplier')" appTooltip="Ordenar por proveedor">Proveedor <app-admin-icon [name]="sortIcon('supplier')" cls="h-3.5 w-3.5" /></button></th>
+              <th>Comprobante</th>
+              <th><button class="th-sort" (click)="toggleSort('dueDate')" appTooltip="Ordenar por vencimiento">Condición <app-admin-icon [name]="sortIcon('dueDate')" cls="h-3.5 w-3.5" /></button></th>
+              <th class="text-right"><button class="th-sort" (click)="toggleSort('total')" appTooltip="Ordenar por importe">Total <app-admin-icon [name]="sortIcon('total')" cls="h-3.5 w-3.5" /></button></th>
+              <th class="text-right"><button class="th-sort" (click)="toggleSort('balance')" appTooltip="Ordenar por saldo">Saldo <app-admin-icon [name]="sortIcon('balance')" cls="h-3.5 w-3.5" /></button></th>
+              <th>Estado</th>
+              <th class="text-right">Acciones</th>
+            </tr>
+          </thead>
           <tbody>
-            @for (p of list(); track p.id) {
-              <tr class="cursor-pointer hover:bg-slate-50" [class.bg-brand-50]="selected()?.id === p.id" (click)="open(p.id)">
-                <td class="font-mono text-xs">{{ p.code }}</td>
-                <td>{{ p.issueDate | date: 'dd/MM/yyyy' }}</td>
-                <td>{{ p.supplierName }}</td>
-                <td class="text-xs">{{ p.documentType.replace('_', ' ') }} {{ p.documentNumber }}</td>
-                <td class="text-xs">
-                  {{ p.paymentCondition === 'CONTADO' ? 'Contado' : p.installments.length > 1 ? 'Crédito · ' + p.installments.length + ' cuotas' : 'Crédito' }}
-                  @if (p.dueDate && p.status !== 'PAGADA' && p.status !== 'ANULADA') {
-                    <br /><span [class.font-bold]="p.daysOverdue" [class.text-red-600]="p.daysOverdue">vence {{ p.dueDate | date: 'dd/MM' }}{{ p.daysOverdue ? ' (' + p.daysOverdue + ' d vencida)' : '' }}</span>
-                  }
-                </td>
-                <td class="text-right">{{ p.total | currency: 'PEN' : 'S/' }}</td>
-                <td class="text-right font-semibold">{{ p.status === 'ANULADA' ? '—' : (p.balance | currency: 'PEN' : 'S/') }}</td>
-                <td><span class="rounded-full px-2 py-0.5 text-xs font-semibold" [class]="style[p.status]">{{ p.status }}</span></td>
-              </tr>
-            } @empty {
-              <tr><td colspan="8" class="py-8 text-center text-slate-400">Sin compras</td></tr>
+            @if (!data()) {
+              @for (i of skeletonRows; track i) {
+                <tr>@for (j of [1, 2, 3, 4, 5, 6, 7, 8, 9]; track j) { <td><span class="skeleton block h-4" [style.width.%]="40 + ((i * j) % 5) * 12"></span></td> }</tr>
+              }
+            } @else {
+              @for (p of data()!.content; track p.id; let i = $index) {
+                <tr animate.enter="anim-rise-in" [style.animation-delay.ms]="i * 25" class="cursor-pointer hover:bg-stone-50"
+                    [class.row-off]="p.status === 'ANULADA'" [class.row-sel]="selected()?.id === p.id" (click)="open(p.id)">
+                  <td class="whitespace-nowrap font-mono text-[13px] font-semibold text-stone-900">{{ p.code }}</td>
+                  <td class="whitespace-nowrap tabular-nums">{{ p.issueDate | date: 'dd/MM/yyyy' }}</td>
+                  <td>
+                    <span class="block font-semibold text-stone-900">{{ p.supplierName }}</span>
+                    <span class="font-mono text-xs text-stone-500">{{ p.supplierDocument }}</span>
+                  </td>
+                  <td class="whitespace-nowrap text-xs">
+                    <span class="doc-badge">{{ docShort(p.documentType) }}</span>
+                    <span class="ml-1.5 font-mono text-stone-700">{{ p.documentNumber || '—' }}</span>
+                  </td>
+                  <td class="whitespace-nowrap text-xs">
+                    @if (p.paymentCondition === 'CONTADO') { <span class="tag tag-stone">Contado</span> }
+                    @else { <span class="tag tag-blue">Crédito{{ creditCount(p) > 1 ? ' · ' + creditCount(p) + ' cuotas' : '' }}</span> }
+                    @if (p.dueDate && (p.status === 'PENDIENTE' || p.status === 'PARCIAL')) {
+                      <span class="mt-1 flex items-center gap-1" [class.font-semibold]="p.daysOverdue" [class.text-red-700]="p.daysOverdue" [class.text-stone-500]="!p.daysOverdue">
+                        <app-admin-icon name="clock" cls="h-3 w-3" />
+                        {{ p.daysOverdue ? 'Vencida hace ' + p.daysOverdue + ' d' : 'Vence ' + (p.dueDate | date: 'dd/MM/yyyy') }}
+                      </span>
+                    }
+                  </td>
+                  <td class="whitespace-nowrap text-right tabular-nums">{{ p.total | currency: 'PEN' : 'S/ ' }}</td>
+                  <td class="whitespace-nowrap text-right font-semibold tabular-nums"
+                      [class.text-red-700]="p.balance > 0 && p.status !== 'ANULADA'" [class.text-stone-400]="!p.balance || p.status === 'ANULADA'">
+                    {{ p.status === 'ANULADA' ? '—' : (p.balance | currency: 'PEN' : 'S/ ') }}
+                  </td>
+                  <td>
+                    <span class="tag" [class]="statusTag[p.status]">
+                      <span class="h-1.5 w-1.5 rounded-full" [class]="statusDot[p.status]"></span> {{ statusLabel[p.status] }}
+                    </span>
+                  </td>
+                  <td (click)="$event.stopPropagation()">
+                    <div class="flex justify-end gap-0.5">
+                      <button class="icon-btn" appTooltip="Ver detalle" (click)="open(p.id)"><app-admin-icon name="doc" cls="h-4 w-4" /></button>
+                      @if (p.balance > 0 && p.status !== 'ANULADA') {
+                        <button class="icon-btn hover:!text-emerald-700" appTooltip="Registrar pago" (click)="open(p.id, true)"><app-admin-icon name="cash" cls="h-4 w-4" /></button>
+                      } @else { <span class="h-8 w-8" aria-hidden="true"></span> }
+                      <a class="icon-btn" routerLink="/admin/payables" appTooltip="Ver en cuotas por pagar"><app-admin-icon name="calendar" cls="h-4 w-4" /></a>
+                      <button class="icon-btn hover:!bg-red-50 hover:!text-red-700" (click)="askVoid(p)" [disabled]="p.status === 'ANULADA'"
+                              [appTooltip]="p.status === 'ANULADA' ? 'Ya está anulada' : p.paid > 0 ? 'Tiene pagos: anúlalos primero' : 'Anular compra'">
+                        <app-admin-icon name="x-circle" cls="h-4 w-4" />
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              } @empty {
+                <tr>
+                  <td colspan="9">
+                    <div class="flex flex-col items-center gap-2 py-14 text-center" animate.enter="anim-fade-in">
+                      <span class="flex h-12 w-12 items-center justify-center rounded-full bg-stone-100 text-stone-400"><app-admin-icon name="cart" cls="h-6 w-6" /></span>
+                      <p class="font-semibold text-stone-800">{{ chips().length ? 'Ninguna compra coincide con los filtros' : 'Aún no registras compras' }}</p>
+                      <p class="text-sm text-stone-500">{{ chips().length ? 'Prueba quitando algún filtro.' : 'Registra la primera para que entre a tu stock.' }}</p>
+                      @if (chips().length) { <button class="btn-ghost mt-2" (click)="clearAll()">Limpiar filtros</button> }
+                      @else { <button class="btn-primary mt-2" (click)="newPurchase()"><app-admin-icon name="plus" cls="h-4 w-4" /> Registrar compra</button> }
+                    </div>
+                  </td>
+                </tr>
+              }
             }
           </tbody>
         </table>
       </div>
 
-      <!-- ====================== Detalle ====================== -->
-      @if (selected(); as p) {
-        <aside class="card h-fit p-4 text-sm">
-          <div class="mb-3 flex items-start justify-between">
-            <div>
-              <p class="font-mono text-lg font-bold">{{ p.code }}</p>
-              <p class="text-slate-500">{{ p.supplierName }} · {{ p.supplierDocument }}</p>
-              <p class="text-slate-500">{{ p.documentType.replace('_', ' ') }} {{ p.documentNumber }} · {{ p.issueDate | date: 'dd/MM/yyyy' }}</p>
-            </div>
-            <button class="btn-ghost" (click)="selected.set(null)">✕</button>
-          </div>
-
-          <table class="table mb-3">
-            <thead><tr><th>Fardo</th><th class="text-right">Cant.</th><th class="text-right">C. unit.</th><th class="text-right">Subtotal</th></tr></thead>
-            <tbody>
-              @for (i of p.items; track i.baleId) {
-                <tr><td>{{ i.baleCode }}<br /><span class="text-xs text-slate-500">{{ i.baleName }}</span>
-                  @if (i.lotCode) { <br /><span class="text-xs text-lilac-600">🔖 {{ i.lotCode }}{{ i.expiresAt ? ' · vence ' + (i.expiresAt | date: 'dd/MM/yyyy') : '' }}</span> }</td>
-                  <td class="text-right">{{ i.quantity }}</td><td class="text-right">{{ i.unitCost | currency: 'PEN' : 'S/' : '1.2-4' }}</td>
-                  <td class="text-right">{{ i.subtotal | currency: 'PEN' : 'S/' }}</td></tr>
-              }
-            </tbody>
-          </table>
-
-          <p class="mb-2 text-right text-xs text-slate-500">Valor {{ p.subtotal | currency: 'PEN' : 'S/' }} + IGV {{ p.igv | currency: 'PEN' : 'S/' }}</p>
-          <div class="mb-4 grid grid-cols-3 gap-2 text-center">
-            <div class="rounded-lg bg-slate-50 p-2"><p class="text-xs text-slate-500">Total</p><p class="font-bold">{{ p.total | currency: 'PEN' : 'S/' }}</p></div>
-            <div class="rounded-lg bg-green-50 p-2"><p class="text-xs text-slate-500">Pagado</p><p class="font-bold text-green-700">{{ p.paid | currency: 'PEN' : 'S/' }}</p></div>
-            <div class="rounded-lg bg-amber-50 p-2"><p class="text-xs text-slate-500">Saldo</p><p class="font-bold text-amber-700">{{ p.balance | currency: 'PEN' : 'S/' }}</p></div>
-          </div>
-          @if (p.installments.length) {
-            <p class="label">Cuotas</p>
-            <div class="mb-4 space-y-1">
-              @for (c of p.installments; track c.number) {
-                <div class="flex items-center gap-2 rounded-lg border border-slate-100 p-2">
-                  <span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-slate-100 text-xs font-bold">{{ c.number }}</span>
-                  <div class="flex-1">
-                    <p><b>{{ c.amount | currency: 'PEN' : 'S/' }}</b> · vence {{ c.dueDate | date: 'dd/MM/yyyy' }}</p>
-                    @if (c.paid > 0 && c.balance > 0) { <p class="text-xs text-slate-500">Pagado {{ c.paid | currency: 'PEN' : 'S/' }} · falta {{ c.balance | currency: 'PEN' : 'S/' }}</p> }
-                  </div>
-                  <span class="rounded-full px-2 py-0.5 text-xs font-semibold" [class]="instStyle[c.status]">{{ instLabel(c) }}</span>
-                </div>
-              }
-            </div>
-          } @else if (p.dueDate) { <p class="mb-3 text-xs">Vencimiento: <b>{{ p.dueDate | date: 'dd/MM/yyyy' }}</b>{{ p.daysOverdue ? ' · ' + p.daysOverdue + ' días vencida' : '' }}</p> }
-
-          <p class="label">Pagos</p>
-          @for (pay of p.payments; track pay.id) {
-            <div class="mb-1 flex items-center gap-2 rounded-lg border border-slate-100 p-2" [class.opacity-50]="!pay.active">
-              <div class="flex-1">
-                <p [class.line-through]="!pay.active"><b>{{ pay.amount | currency: 'PEN' : 'S/' }}</b> · {{ pay.method.replace('_', ' / ') }}</p>
-                <p class="text-xs text-slate-500">{{ pay.code }} · {{ pay.paymentDate | date: 'dd/MM/yyyy' }}{{ pay.reference ? ' · ' + pay.reference : '' }}{{ pay.active ? '' : ' · ANULADO' }}</p>
-              </div>
-              @if (pay.active && p.status !== 'ANULADA') { <button class="btn-ghost text-xs text-red-600" (click)="voidPayment(pay.id, pay.code)">Anular</button> }
-            </div>
-          } @empty { <p class="mb-2 text-xs text-slate-400">Sin pagos</p> }
-
-          @if (p.balance > 0 && p.status !== 'ANULADA') {
-            <form class="mt-3 grid grid-cols-2 gap-2 rounded-lg border border-brand-200 bg-brand-50/40 p-3" [formGroup]="payForm" (ngSubmit)="pay(p)">
-              <p class="col-span-2 font-semibold">Registrar pago</p>
-              <input class="input" type="number" step="0.01" min="0.01" [max]="p.balance" formControlName="amount" placeholder="Monto" />
-              <input class="input" type="date" formControlName="paymentDate" [max]="todayStr" />
-              <select class="input" formControlName="method">
-                @for (m of methods; track m) { <option [value]="m">{{ m.replace('_', ' / ') }}</option> }
+      <!-- Paginación -->
+      @if (data(); as d) {
+        <div class="flex flex-wrap items-center justify-between gap-3 border-t border-stone-200 bg-stone-50/60 px-4 py-3 text-sm">
+          <div class="flex flex-wrap items-center gap-3 text-stone-600">
+            <span>
+              @if (d.totalElements) { Mostrando <b class="text-stone-900">{{ from() }}–{{ to() }}</b> de <b class="text-stone-900">{{ d.totalElements }}</b> }
+              @else { Sin resultados }
+            </span>
+            @if (d.totalElements) {
+              <span class="hidden h-4 w-px bg-stone-300 sm:block"></span>
+              <span appTooltip="Suma de todas las compras filtradas (sin anuladas)">Total <b class="text-stone-900">{{ d.sumTotal | currency: 'PEN' : 'S/ ' }}</b>
+                · saldo <b [class.text-red-700]="d.sumBalance > 0" [class.text-stone-900]="!d.sumBalance">{{ d.sumBalance | currency: 'PEN' : 'S/ ' }}</b></span>
+            }
+            <span class="hidden h-4 w-px bg-stone-300 sm:block"></span>
+            <label class="hidden items-center gap-2 sm:flex">
+              Filas
+              <select class="input w-auto !py-1" [ngModel]="size()" (ngModelChange)="setSize($event)">
+                @for (n of pageSizes; track n) { <option [ngValue]="n">{{ n }}</option> }
               </select>
-              <input class="input" formControlName="reference" placeholder="N.° operación" />
-              <div class="col-span-2 flex gap-2">
-                <button class="btn-primary flex-1" [disabled]="payForm.invalid">Pagar</button>
-                @if (nextInstallment(p); as c) {
-                  <button type="button" class="btn-ghost text-xs" (click)="payForm.controls.amount.setValue(c.balance)">Cuota {{ c.number }}</button>
-                }
-                <button type="button" class="btn-ghost text-xs" (click)="payForm.controls.amount.setValue(p.balance)">Todo</button>
-              </div>
-            </form>
-          }
-
-          @if (error() && !showForm()) { <p class="mt-3 rounded-lg bg-red-50 p-2 text-red-700">{{ error() }}</p> }
-          @if (p.status !== 'ANULADA') {
-            <button class="btn-ghost mt-4 w-full text-red-600" (click)="voidPurchase(p)">Anular compra</button>
-          }
-        </aside>
+            </label>
+          </div>
+          <nav class="flex items-center gap-1" aria-label="Paginación">
+            <button class="pg" [disabled]="page() === 0" (click)="go(0)" appTooltip="Primera página"><app-admin-icon name="chevron-first" cls="h-4 w-4" /></button>
+            <button class="pg" [disabled]="page() === 0" (click)="go(page() - 1)" appTooltip="Página anterior"><app-admin-icon name="chevron-left" cls="h-4 w-4" /></button>
+            @for (n of pages(); track $index) {
+              @if (n === -1) { <span class="px-1 text-stone-400">…</span> }
+              @else { <button class="pg" [class.pg-on]="n === page()" (click)="go(n)" [attr.aria-current]="n === page() ? 'page' : null">{{ n + 1 }}</button> }
+            }
+            <button class="pg" [disabled]="page() >= d.totalPages - 1" (click)="go(page() + 1)" appTooltip="Página siguiente"><app-admin-icon name="chevron-right" cls="h-4 w-4" /></button>
+            <button class="pg" [disabled]="page() >= d.totalPages - 1" (click)="go(d.totalPages - 1)" appTooltip="Última página"><app-admin-icon name="chevron-last" cls="h-4 w-4" /></button>
+          </nav>
+        </div>
       }
     </div>
+    </div>
+    }
+
+    <!-- ====================== Detalle (panel lateral) ====================== -->
+    @if (selected(); as p) {
+      <div class="fixed inset-0 z-50 flex justify-end" animate.leave="anim-fade-out">
+        <div class="absolute inset-0 bg-stone-900/30" animate.enter="anim-fade-in" (click)="closeDetail()"></div>
+        <aside class="relative flex h-full w-full max-w-xl flex-col bg-white shadow-2xl" animate.enter="anim-drawer-in" role="dialog" aria-modal="true" [attr.aria-label]="'Compra ' + p.code">
+          <header class="flex items-start justify-between border-b border-stone-200 px-5 py-4">
+            <div>
+              <p class="text-[10.5px] font-semibold uppercase tracking-[0.14em] text-orange-600">Compra</p>
+              <h2 class="flex items-center gap-2 font-mono text-lg font-bold text-stone-900">{{ p.code }}
+                <span class="tag font-sans" [class]="statusTag[p.status]"><span class="h-1.5 w-1.5 rounded-full" [class]="statusDot[p.status]"></span> {{ statusLabel[p.status] }}</span>
+              </h2>
+              <p class="mt-0.5 text-sm text-stone-600">{{ p.supplierName }} · <span class="font-mono">{{ p.supplierDocument }}</span></p>
+              <p class="text-xs text-stone-500">{{ docLabel(p.documentType) }} {{ p.documentNumber }} · {{ p.issueDate | date: 'dd/MM/yyyy' }}
+                · {{ p.paymentCondition === 'CONTADO' ? 'Al contado' : 'Al crédito' }}</p>
+            </div>
+            <button class="icon-btn" appTooltip="Cerrar (Esc)" (click)="closeDetail()"><app-admin-icon name="x" cls="h-5 w-5" /></button>
+          </header>
+
+          <div class="flex-1 space-y-5 overflow-y-auto px-5 py-5 text-sm">
+            <div class="grid grid-cols-3 gap-2 text-center">
+              <div class="rounded border border-stone-200 p-2.5"><p class="text-[10.5px] uppercase tracking-wider text-stone-500">Total</p><p class="mt-0.5 text-base font-bold tabular-nums">{{ p.total | currency: 'PEN' : 'S/ ' }}</p></div>
+              <div class="rounded border border-emerald-200 bg-emerald-50/50 p-2.5"><p class="text-[10.5px] uppercase tracking-wider text-stone-500">Pagado</p><p class="mt-0.5 text-base font-bold tabular-nums text-emerald-700">{{ p.paid | currency: 'PEN' : 'S/ ' }}</p></div>
+              <div class="rounded border p-2.5" [class.border-red-200]="p.balance > 0" [class.bg-red-50]="p.balance > 0" [class.border-stone-200]="!p.balance">
+                <p class="text-[10.5px] uppercase tracking-wider text-stone-500">Saldo</p><p class="mt-0.5 text-base font-bold tabular-nums" [class.text-red-700]="p.balance > 0">{{ p.balance | currency: 'PEN' : 'S/ ' }}</p></div>
+            </div>
+
+            <section>
+              <p class="sec">Fardos</p>
+              <div class="overflow-hidden rounded border border-stone-200">
+                <table class="table">
+                  <thead><tr><th>Fardo</th><th class="text-right">Cant.</th><th class="text-right">C. unit.</th><th class="text-right">Subtotal</th></tr></thead>
+                  <tbody>
+                    @for (i of p.items; track $index) {
+                      <tr>
+                        <td><span class="font-semibold text-stone-900">{{ i.baleCode }}</span><span class="text-xs text-stone-500"> · {{ i.baleName }}</span>
+                          @if (i.taxAffectationCode) { <span class="block text-[11px] text-stone-500" [appTooltip]="affName(i.taxAffectationCode)">Afect. {{ i.taxAffectationCode }}{{ i.igv ? ' · IGV S/ ' + i.igv.toFixed(2) : '' }}</span> }
+                          @if (i.lots?.length) {
+                            <span class="mt-1 flex flex-wrap gap-1">
+                              @for (l of i.lots; track l.id) {
+                                <span class="lot-chip" [appTooltip]="l.expiresAt ? 'Vence el ' + (l.expiresAt | date: 'dd/MM/yyyy') : 'Sin vencimiento'">{{ l.code }} · {{ l.quantity }} u.</span>
+                              }
+                            </span>
+                          } @else if (i.lotCode) { <span class="lot-chip mt-1 inline-block">{{ i.lotCode }}</span> }
+                        </td>
+                        <td class="text-right tabular-nums">{{ i.quantity }}</td>
+                        <td class="text-right tabular-nums">{{ i.unitCost | currency: 'PEN' : 'S/ ' : '1.2-4' }}</td>
+                        <td class="text-right tabular-nums">{{ i.subtotal | currency: 'PEN' : 'S/ ' }}</td>
+                      </tr>
+                    }
+                  </tbody>
+                </table>
+              </div>
+              @if (p.taxSummary; as t) {
+                <dl class="ml-auto mt-2 grid w-64 grid-cols-[1fr_auto] gap-x-4 text-xs text-stone-500">
+                  @if (t.taxed) { <dt>Op. gravadas</dt><dd class="text-right tabular-nums">{{ t.taxed | currency: 'PEN' : 'S/ ' }}</dd> }
+                  @if (t.exempt) { <dt>Op. exoneradas</dt><dd class="text-right tabular-nums">{{ t.exempt | currency: 'PEN' : 'S/ ' }}</dd> }
+                  @if (t.unaffected) { <dt>Op. inafectas</dt><dd class="text-right tabular-nums">{{ t.unaffected | currency: 'PEN' : 'S/ ' }}</dd> }
+                  @if (t.export) { <dt>Op. exportación</dt><dd class="text-right tabular-nums">{{ t.export | currency: 'PEN' : 'S/ ' }}</dd> }
+                  <dt>IGV</dt><dd class="text-right tabular-nums">{{ t.igv | currency: 'PEN' : 'S/ ' }}</dd>
+                </dl>
+              }
+            </section>
+
+            @if (p.installments.length) {
+              <section>
+                <p class="sec">Cuotas</p>
+                <div class="space-y-1">
+                  @for (c of p.installments; track c.number) {
+                    <div class="flex items-center gap-2 rounded border border-stone-200 px-2.5 py-2">
+                      <span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-stone-100 text-xs font-bold">{{ isAdvance(p, c) ? 'A' : c.number - (hasAdvance(p) ? 1 : 0) }}</span>
+                      <div class="flex-1">
+                        @if (isAdvance(p, c)) { <p><b>{{ c.amount | currency: 'PEN' : 'S/ ' }}</b> · adelanto del {{ c.dueDate | date: 'dd/MM/yyyy' }}</p> }
+                        @else { <p><b>{{ c.amount | currency: 'PEN' : 'S/ ' }}</b> · vence {{ c.dueDate | date: 'dd/MM/yyyy' }}</p> }
+                        @if (c.paid > 0 && c.balance > 0) { <p class="text-xs text-stone-500">Pagado {{ c.paid | currency: 'PEN' : 'S/ ' }} · falta {{ c.balance | currency: 'PEN' : 'S/ ' }}</p> }
+                      </div>
+                      <span class="rounded-full px-2 py-0.5 text-xs font-semibold" [class]="instStyle[c.status]">{{ instLabel(c) }}</span>
+                    </div>
+                  }
+                </div>
+              </section>
+            } @else if (p.dueDate) {
+              <p class="text-xs">Vencimiento: <b>{{ p.dueDate | date: 'dd/MM/yyyy' }}</b>{{ p.daysOverdue ? ' · ' + p.daysOverdue + ' días vencida' : '' }}</p>
+            }
+
+            <section>
+              <p class="sec">Pagos</p>
+              @for (pay of p.payments; track pay.id) {
+                <div class="mb-1 flex items-center gap-2 rounded border border-stone-200 px-2.5 py-2" [class.opacity-50]="!pay.active">
+                  <div class="flex-1">
+                    <p [class.line-through]="!pay.active"><b>{{ pay.amount | currency: 'PEN' : 'S/ ' }}</b> · {{ pay.paymentMethodName ?? pay.method.replace('_', ' / ') }}</p>
+                    <p class="text-xs text-stone-500">{{ pay.code }} · {{ pay.paymentDate | date: 'dd/MM/yyyy' }}{{ pay.reference ? ' · Op. ' + pay.reference : '' }}{{ pay.active ? '' : ' · ANULADO' }}</p>
+                  </div>
+                  @if (pay.active && p.status !== 'ANULADA') {
+                    <button class="icon-btn hover:!bg-red-50 hover:!text-red-700" appTooltip="Anular este pago" (click)="askVoidPayment(pay.id, pay.code)"><app-admin-icon name="x-circle" cls="h-4 w-4" /></button>
+                  }
+                </div>
+              } @empty { <p class="text-xs text-stone-400">Sin pagos.</p> }
+            </section>
+
+            @if (p.balance > 0 && p.status !== 'ANULADA') {
+              <form class="space-y-3 rounded border border-stone-300 bg-stone-50 p-4" [formGroup]="payForm" (ngSubmit)="pay(p)" animate.enter="anim-rise-in">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <p class="flex items-center gap-2 font-semibold text-stone-900"><app-admin-icon name="cash" cls="h-4 w-4" /> Registrar pago</p>
+                  <input id="pay-date" class="input w-40" type="date" formControlName="paymentDate" [max]="todayStr" aria-label="Fecha de pago" />
+                </div>
+                <div class="flex flex-wrap gap-1.5">
+                  @if (nextInstallment(p); as c) {
+                    <button type="button" class="quick" (click)="setPayTarget(c.balance)">Próxima cuota ({{ c.balance | currency: 'PEN' : 'S/ ' }})</button>
+                  }
+                  <button type="button" class="quick" (click)="setPayTarget(p.balance)">Todo el saldo</button>
+                </div>
+
+                <div formArrayName="lines" class="space-y-2">
+                  @for (g of payLines.controls; track g; let i = $index) {
+                    <div class="grid grid-cols-[1fr_6.5rem_1fr_auto] items-start gap-2" [formGroupName]="i" animate.enter="anim-rise-in" animate.leave="anim-fade-out">
+                      <select class="input" formControlName="paymentMethodId" aria-label="Forma de pago" (change)="g.controls['reference'].updateValueAndValidity()">
+                        @for (m of methods(); track m.id) { <option [ngValue]="m.id">{{ m.name }}</option> }
+                      </select>
+                      <input class="input text-right tabular-nums" [id]="'pay-amount-' + i" type="number" step="0.01" min="0.01" formControlName="amount" aria-label="Monto" />
+                      <div>
+                        <input class="input font-mono" formControlName="reference" [placeholder]="lineNeedsRef(g) ? 'N.° operación *' : 'N.° operación (no aplica)'"
+                               [class.!border-red-500]="!!lineRefError(g)" aria-label="N.° de operación" />
+                        @if (g.controls['reference'].pending) { <p class="mt-1 text-xs text-stone-500">Verificando…</p> }
+                        @if (lineRefError(g); as e) { <p class="mt-1 text-xs text-red-600" animate.enter="anim-rise-in">{{ e }}</p> }
+                      </div>
+                      <button type="button" class="icon-btn hover:!bg-red-50 hover:!text-red-700" appTooltip="Quitar esta forma de pago" [disabled]="payLines.length === 1" (click)="removePayLine(i)">
+                        <app-admin-icon name="trash" cls="h-4 w-4" />
+                      </button>
+                    </div>
+                  }
+                </div>
+                @if (payLines.errors?.['duplicateOperation']; as dup) { <p class="text-xs text-red-600">El n.° de operación {{ dup }} está repetido.</p> }
+                <button type="button" class="text-xs font-semibold text-stone-700 underline underline-offset-2 hover:text-stone-950" (click)="addPayLine(p)" [disabled]="payLines.length >= 10">
+                  + Agregar otra forma de pago (Yape, Plin, efectivo…)
+                </button>
+
+                <div class="flex flex-wrap items-center justify-between gap-2 border-t border-stone-200 pt-3">
+                  <div class="text-xs text-stone-600">
+                    Total a pagar <b class="text-base tabular-nums text-stone-900">{{ payTotal() | currency: 'PEN' : 'S/ ' }}</b>
+                    @if (payTotal() > p.balance + 0.005) { <span class="block font-semibold text-red-600">Supera el saldo ({{ p.balance | currency: 'PEN' : 'S/ ' }})</span> }
+                    @else if (payTotal() > 0) { <span class="block">Quedará debiendo {{ p.balance - payTotal() | currency: 'PEN' : 'S/ ' }}</span> }
+                  </div>
+                  <button class="btn-primary" [disabled]="payForm.invalid || payForm.pending || busy() || payTotal() <= 0 || payTotal() > p.balance + 0.005">
+                    @if (busy()) { <span class="h-4 w-4 rounded-full border-2 border-white/40 border-t-white anim-spin"></span> }
+                    @else { <app-admin-icon name="check" cls="h-4 w-4" /> }
+                    Registrar pago
+                  </button>
+                </div>
+              </form>
+            }
+
+            @if (error()) {
+              <p class="flex items-center gap-2 rounded border border-red-200 bg-red-50 p-2.5 text-sm text-red-800" animate.enter="anim-scale-in"><app-admin-icon name="warning" cls="h-4 w-4" /> {{ error() }}</p>
+            }
+          </div>
+
+          @if (p.status !== 'ANULADA') {
+            <footer class="flex justify-end border-t border-stone-200 bg-stone-50 px-5 py-3">
+              <button class="btn-ghost text-red-700" (click)="askVoid(p)"><app-admin-icon name="x-circle" cls="h-4 w-4" /> Anular compra</button>
+            </footer>
+          }
+        </aside>
+      </div>
+    }
+
+    <!-- Confirmación -->
+    @if (confirming(); as c) {
+      <div class="fixed inset-0 z-[60] flex items-center justify-center p-4" animate.leave="anim-fade-out">
+        <div class="absolute inset-0 bg-stone-900/40" animate.enter="anim-fade-in" (click)="confirming.set(null)"></div>
+        <div class="relative w-full max-w-md rounded-md bg-white p-6 shadow-2xl" animate.enter="anim-scale-in" role="alertdialog" aria-modal="true">
+          <div class="flex gap-4">
+            <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-red-50 text-red-600"><app-admin-icon name="x-circle" cls="h-5 w-5" /></span>
+            <div>
+              <h2 class="text-lg font-bold text-stone-900">{{ c.title }}</h2>
+              <p class="mt-1 text-sm text-stone-600">{{ c.text }}</p>
+            </div>
+          </div>
+          <div class="mt-6 flex justify-end gap-2">
+            <button class="btn-ghost" (click)="confirming.set(null)">{{ c.run ? 'Cancelar' : 'Entendido' }}</button>
+            @if (c.run) {
+              <button class="btn !bg-red-600 text-white hover:!bg-red-700" (click)="c.run()" [disabled]="busy()">
+                @if (busy()) { <span class="h-4 w-4 rounded-full border-2 border-white/40 border-t-white anim-spin"></span> }
+                {{ c.action }}
+              </button>
+            }
+          </div>
+        </div>
+      </div>
+    }
+
+    <!-- Aviso -->
+    @if (toast(); as t) {
+      <div class="fixed bottom-6 right-6 z-[70] flex items-center gap-3 rounded-md bg-stone-900 px-4 py-3 text-sm text-white shadow-xl"
+           animate.enter="anim-toast-in" animate.leave="anim-sink-out" role="status">
+        <span [class.text-emerald-400]="t.kind === 'ok'" [class.text-amber-400]="t.kind !== 'ok'"><app-admin-icon [name]="t.kind === 'ok' ? 'check-circle' : 'warning'" cls="h-5 w-5" /></span>
+        {{ t.text }}
+      </div>
+    }
+  `,
+  styles: `
+    .adv-on { border-color: #1c1917 !important; }
+    .kpi { padding: 1rem 1.1rem; transition: border-color 0.15s, box-shadow 0.15s, transform 0.15s; }
+    .kpi:hover { border-color: #a8a29e; transform: translateY(-1px); }
+    .kpi-on { border-color: #1c1917 !important; box-shadow: inset 0 0 0 1px #1c1917 !important; }
+    .icon-btn {
+      display: inline-flex; height: 2rem; width: 2rem; align-items: center; justify-content: center;
+      border-radius: 4px; color: #57534e; transition: background 0.15s, color 0.15s;
+    }
+    .icon-btn:hover:not(:disabled) { background: #f5f5f4; color: #0c0a09; }
+    .icon-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+    .th-sort { display: inline-flex; align-items: center; gap: 0.3rem; text-transform: inherit; letter-spacing: inherit; font-weight: inherit; }
+    .th-sort:hover { color: #0c0a09; }
+    .doc-badge {
+      display: inline-block; min-width: 2.2rem; border-radius: 3px; background: #eff6ff; padding: 0.1rem 0.35rem;
+      text-align: center; font-size: 10px; font-weight: 700; letter-spacing: 0.06em; color: #1d4ed8;
+    }
+    .tag {
+      display: inline-flex; align-items: center; gap: 0.35rem; border-radius: 999px; padding: 0.15rem 0.6rem;
+      font-size: 11.5px; font-weight: 500; white-space: nowrap;
+    }
+    .tag-green { background: #ecfdf5; color: #047857; }
+    .tag-stone { background: #f5f5f4; color: #57534e; }
+    .tag-blue { background: #eff6ff; color: #1d4ed8; }
+    .tag-amber { background: #fffbeb; color: #b45309; }
+    .row-off td { color: #78716c; }
+    .row-off td:not(:last-child) { opacity: 0.7; }
+    .row-sel td { background: #fafaf9; }
+    .row-sel td:first-child { box-shadow: inset 3px 0 0 #1c1917; }
+    .seg { display: inline-flex; width: 100%; border: 1px solid #d6d3d1; border-radius: 4px; overflow: hidden; }
+    .seg button { flex: 1; padding: 0.45rem 0.5rem; font-size: 12.5px; color: #44403c; transition: background 0.15s, color 0.15s; }
+    .seg button + button { border-left: 1px solid #d6d3d1; }
+    .seg button:hover:not(.seg-on) { background: #fafaf9; }
+    .seg .seg-on { background: #1c1917; color: #fff; }
+    .quick { border: 1px solid #d6d3d1; border-radius: 999px; padding: 0.25rem 0.65rem; font-size: 12px; color: #44403c; background: #fff; transition: all 0.15s; }
+    .quick:hover { border-color: #78716c; }
+    .quick-on { background: #1c1917; border-color: #1c1917; color: #fff; }
+    .filter-chip {
+      display: inline-flex; align-items: center; gap: 0.35rem; border: 1px solid #d6d3d1; border-radius: 999px;
+      background: #fff; padding: 0.15rem 0.4rem 0.15rem 0.65rem; font-size: 12px; color: #292524;
+    }
+    .filter-chip button { border-radius: 999px; padding: 0.15rem; color: #78716c; }
+    .filter-chip button:hover { background: #f5f5f4; color: #0c0a09; }
+    .lot-chip { border-radius: 3px; background: #f5f3ff; padding: 0.05rem 0.4rem; font-family: ui-monospace, monospace; font-size: 11px; color: #6d28d9; }
+    .sec { margin-bottom: 0.5rem; font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.12em; color: #78716c; }
+    .pg {
+      display: inline-flex; height: 2rem; min-width: 2rem; align-items: center; justify-content: center; border-radius: 4px;
+      border: 1px solid transparent; padding: 0 0.5rem; font-size: 13px; color: #44403c; transition: all 0.15s;
+    }
+    .pg:hover:not(:disabled):not(.pg-on) { border-color: #d6d3d1; background: #fff; }
+    .pg:disabled { opacity: 0.35; cursor: not-allowed; }
+    .pg-on { background: #1c1917; color: #fff; font-weight: 600; }
+    .loading-bar {
+      position: absolute; inset: 0 0 auto 0; z-index: 1; height: 2px;
+      background: linear-gradient(90deg, transparent, #2563eb, transparent); background-size: 50% 100%;
+      background-repeat: no-repeat; animation: bar 1s linear infinite;
+    }
+    @keyframes bar { from { background-position: -50% 0; } to { background-position: 150% 0; } }
   `,
 })
 export class PurchasesPage implements OnInit {
   private api = inject(ApiService);
   private fb = inject(FormBuilder);
+  private destroyRef = inject(DestroyRef);
 
   /** ?supplierId= (desde Proveedores). */
   readonly supplierId = input<string>();
 
-  readonly documentTypes = DOCUMENT_TYPES;
-  readonly methods = PAYMENT_METHODS;
-  readonly statuses = PURCHASE_STATUSES;
-  readonly conditions: PaymentCondition[] = ['CREDITO', 'CONTADO'];
-  readonly style = PURCHASE_STATUS_STYLE;
-  readonly instStyle = INSTALLMENT_STYLE;
-  readonly instLabel = installmentLabel;
-  readonly todayStr = today();
+  protected readonly statuses: PurchaseStatus[] = ['PENDIENTE', 'PARCIAL', 'PAGADA', 'ANULADA'];
+  protected readonly statusLabel = STATUS_LABEL;
+  protected readonly statusTag = STATUS_TAG;
+  protected readonly statusDot = STATUS_DOT;
+  protected readonly documentTypes = DOCUMENT_TYPES;
+  protected readonly docLabel = DOC_LABEL;
+  protected readonly instStyle = INSTALLMENT_STYLE;
+  protected readonly instLabel = installmentLabel;
+  protected readonly todayStr = today();
+  protected readonly pageSizes = [10, 20, 50, 100];
+  protected readonly skeletonRows = [1, 2, 3, 4, 5, 6];
+  protected readonly ranges = [
+    { label: 'Hoy', from: () => isoOffset(0), to: () => isoOffset(0) },
+    { label: '7 días', from: () => isoOffset(-6), to: () => isoOffset(0) },
+    { label: 'Este mes', from: () => isoOffset(0).slice(0, 8) + '01', to: () => isoOffset(0) },
+  ];
 
-  readonly suppliers = signal<Supplier[]>([]);
-  readonly activeSuppliers = computed(() => this.suppliers().filter((s) => s.active));
-  readonly bales = signal<Bale[]>([]);
-  readonly opened = signal(new Set<number>());
-  readonly list = signal<Purchase[]>([]);
-  readonly listTotal = computed(() => this.list().filter((p) => p.status !== 'ANULADA').reduce((t, p) => t + p.total, 0));
-  readonly selected = signal<Purchase | null>(null);
-  readonly showForm = signal(false);
-  readonly busy = signal(false);
-  readonly error = signal<string | null>(null);
-  readonly message = signal<string | null>(null);
+  protected readonly supplierLabel = (s: Supplier) => s.name;
+  protected readonly supplierSub = (s: Supplier) => s.documentNumber;
+  protected readonly baleLabel = (b: Bale) => `${b.code} · ${b.name}`;
+  protected readonly baleSub = (b: Bale) => `${b.categoryName} · ${b.grade}`;
 
-  fSupplier: number | null = null;
-  fStatus: PurchaseStatus | null = null;
-  fCondition: PaymentCondition | null = null;
-  fFrom = '';
-  fTo = '';
+  // Catálogos para filtros y detalle
+  protected readonly suppliers = signal<Supplier[]>([]);
+  protected readonly bales = signal<Bale[]>([]);
+  protected readonly methods = signal<PaymentMethodConfig[]>([]);
+  protected readonly allMethods = signal<PaymentMethodConfig[]>([]);
+  protected readonly affectations = signal<TaxAffectation[]>([]);
 
-  readonly form = this.fb.group({
-    supplierId: this.fb.nonNullable.control(0, Validators.min(1)),
-    documentType: this.fb.nonNullable.control('FACTURA'),
-    documentNumber: this.fb.nonNullable.control(''),
-    issueDate: this.fb.nonNullable.control(today(), Validators.required),
-    paymentCondition: this.fb.nonNullable.control<PaymentCondition>('CREDITO'),
-    dueDate: this.fb.nonNullable.control(''),
-    installmentCount: this.fb.nonNullable.control(1, [Validators.min(1), Validators.max(36)]),
-    every: this.fb.nonNullable.control<Every>('MES'),
-    paymentMethod: this.fb.nonNullable.control('TRANSFERENCIA'),
-    paymentReference: this.fb.nonNullable.control(''),
-    notes: this.fb.nonNullable.control(''),
-    items: this.fb.array([this.itemGroup()]),
+  // Estado de la lista
+  protected readonly filter = signal<PurchaseFilter>({ ...EMPTY_FILTER });
+  protected readonly search = signal('');
+  protected readonly lotSearch = signal('');
+  protected readonly page = signal(0);
+  protected readonly size = signal(10);
+  protected readonly sort = signal<PurchaseSort>('issueDate');
+  protected readonly dir = signal<'asc' | 'desc'>('desc');
+  protected readonly data = signal<PurchasePage | null>(null);
+  protected readonly stats = signal<PurchaseStats | null>(null);
+  protected readonly loading = signal(false);
+  protected readonly exporting = signal(false);
+  protected readonly showAdvanced = signal(false);
+
+  // Detalle, formularios y avisos
+  protected readonly selected = signal<Purchase | null>(null);
+  protected readonly showForm = signal(false);
+  protected readonly busy = signal(false);
+  protected readonly error = signal<string | null>(null);
+  protected readonly message = signal<string | null>(null);
+  protected readonly confirming = signal<{ title: string; text: string; action: string; run: (() => void) | null } | null>(null);
+  protected readonly toast = signal<{ kind: 'ok' | 'warn'; text: string } | null>(null);
+
+  private searchTimer?: ReturnType<typeof setTimeout>;
+  private lotTimer?: ReturnType<typeof setTimeout>;
+  private toastTimer?: ReturnType<typeof setTimeout>;
+  private requestId = 0;
+
+  protected readonly total = computed(() => this.data()?.totalElements ?? 0);
+  protected readonly from = computed(() => (this.total() ? this.page() * this.size() + 1 : 0));
+  protected readonly to = computed(() => Math.min((this.page() + 1) * this.size(), this.total()));
+  protected readonly sortKey = computed(() => `${this.sort()}:${this.dir()}`);
+  protected readonly dateError = computed(() => !!this.filter().from && !!this.filter().to && this.filter().from > this.filter().to);
+  protected readonly amountError = computed(() => {
+    const f = this.filter();
+    return f.minTotal != null && f.maxTotal != null && f.minTotal > f.maxTotal;
+  });
+  protected readonly advancedCount = computed(() => {
+    const f = this.filter();
+    return [f.from || f.to, f.due, f.balance, f.documentType, f.minTotal ?? f.maxTotal, f.baleId, f.paymentMethodId, f.lot]
+      .filter((v) => v !== '' && v != null).length;
   });
 
-  readonly payForm = this.fb.nonNullable.group({
-    amount: [0, [Validators.required, Validators.min(0.01)]],
-    paymentDate: [today(), Validators.required],
-    method: ['TRANSFERENCIA', Validators.required],
-    reference: [''],
+  /** Páginas a mostrar, con -1 como «…». */
+  protected readonly pages = computed(() => {
+    const total = this.data()?.totalPages ?? 0;
+    const cur = this.page();
+    if (total <= 7) return Array.from({ length: total }, (_, i) => i);
+    const set = new Set([0, total - 1, cur - 1, cur, cur + 1].filter((p) => p >= 0 && p < total));
+    const sorted = [...set].sort((a, b) => a - b);
+    const out: number[] = [];
+    sorted.forEach((p, i) => {
+      if (i && p - sorted[i - 1] > 1) out.push(-1);
+      out.push(p);
+    });
+    return out;
   });
 
-  private readonly formValue = signal(this.form.getRawValue());
-  readonly formTotal = computed(() =>
-    this.formValue().items.reduce((t, i) => t + (Number(i.quantity) || 0) * (Number(i.unitCost) || 0), 0),
-  );
-
-  readonly isInvoice = computed(() => this.formValue().documentType === 'FACTURA');
-  /** Solo la factura lleva IGV (crédito fiscal); los costos se ingresan sin IGV. */
-  readonly formIgv = computed(() => (this.isInvoice() ? Math.round(this.formTotal() * 18) / 100 : 0));
-
-  readonly count = computed(() => Number(this.formValue().installmentCount) || 0);
-  /** Solo cambia cuando hay que rehacer el calendario (no al editar una cuota a mano). */
-  private readonly planKey = computed(() => {
-    const v = this.formValue();
-    return [this.formTotal() + this.formIgv(), this.count(), v.dueDate, v.every].join('|');
+  protected readonly chips = computed(() => {
+    const f = this.filter();
+    const money = (n: number) => 'S/ ' + n.toFixed(2);
+    const date = (d: string) => d.split('-').reverse().join('/');
+    const out: { key: string; keys: FilterKey[]; label: string }[] = [];
+    if (f.q) out.push({ key: 'q', keys: ['q'], label: `«${f.q}»` });
+    if (f.supplierId) out.push({ key: 'supplierId', keys: ['supplierId'], label: this.suppliers().find((s) => s.id === f.supplierId)?.name ?? 'Proveedor' });
+    if (f.status) out.push({ key: 'status', keys: ['status'], label: STATUS_LABEL[f.status] });
+    if (f.condition) out.push({ key: 'condition', keys: ['condition'], label: f.condition === 'CONTADO' ? 'Al contado' : 'Al crédito' });
+    if (f.from || f.to) {
+      out.push({ key: 'dates', keys: ['from', 'to'],
+        label: f.from && f.to ? (f.from === f.to ? `Emitidas el ${date(f.from)}` : `${date(f.from)} – ${date(f.to)}`) : f.from ? `Desde ${date(f.from)}` : `Hasta ${date(f.to)}` });
+    }
+    if (f.due) out.push({ key: 'due', keys: ['due'], label: DUE_LABEL[f.due] });
+    if (f.balance) out.push({ key: 'balance', keys: ['balance'], label: f.balance === 'WITH' ? 'Por pagar' : 'Pagadas' });
+    if (f.documentType) out.push({ key: 'documentType', keys: ['documentType'], label: DOC_LABEL(f.documentType) });
+    if (f.minTotal != null) out.push({ key: 'minTotal', keys: ['minTotal'], label: `Total ≥ ${money(f.minTotal)}` });
+    if (f.maxTotal != null) out.push({ key: 'maxTotal', keys: ['maxTotal'], label: `Total ≤ ${money(f.maxTotal)}` });
+    if (f.baleId) out.push({ key: 'baleId', keys: ['baleId'], label: 'Fardo ' + (this.bales().find((b) => b.id === f.baleId)?.code ?? '') });
+    if (f.paymentMethodId) out.push({ key: 'pm', keys: ['paymentMethodId'], label: 'Pagada con ' + (this.allMethods().find((m) => m.id === f.paymentMethodId)?.name ?? '') });
+    if (f.lot) out.push({ key: 'lot', keys: ['lot'], label: `Lote ${f.lot.toUpperCase()}` });
+    return out;
   });
-  readonly plan = signal<PlanRow[]>([]);
-  readonly planSum = computed(() => Math.round(this.plan().reduce((t, c) => t + (Number(c.amount) || 0), 0) * 100) / 100);
-  readonly planOk = computed(() => {
-    if (this.formValue().paymentCondition !== 'CREDITO') return true;
-    const p = this.plan();
-    return p.length > 0 && p.every((c) => c.dueDate && c.amount > 0)
-      && Math.abs(this.planSum() - (this.formTotal() + this.formIgv())) <= 0.05;
+
+  protected readonly kpis = computed(() => {
+    const s = this.stats();
+    const f = this.filter();
+    const money = new Intl.NumberFormat('es-PE', { style: 'currency', currency: 'PEN' });
+    const first = isoOffset(0).slice(0, 8) + '01';
+    const monthOn = f.from === first && f.to === isoOffset(0);
+    return [
+      { key: 'month', label: 'Compras del mes', icon: 'cart', value: money.format(s?.monthTotal ?? 0), color: 'text-stone-900',
+        sub: `${s?.monthCount ?? 0} compra(s) este mes`, tip: 'Filtrar las de este mes', on: monthOn,
+        apply: () => (monthOn ? this.setRange('', '') : this.setRange(first, isoOffset(0))) },
+      { key: 'open', label: 'Por pagar', icon: 'cash', value: money.format(s?.openBalance ?? 0), color: 'text-amber-700',
+        sub: `${s?.openCount ?? 0} compra(s) con saldo`, tip: 'Filtrar compras con saldo', on: f.balance === 'WITH',
+        apply: () => this.set('balance', f.balance === 'WITH' ? '' : 'WITH') },
+      { key: 'overdue', label: 'Vencido', icon: 'warning', value: money.format(s?.overdueBalance ?? 0), color: 'text-red-700',
+        sub: `${s?.overdueCount ?? 0} compra(s) vencidas`, tip: 'Filtrar compras vencidas', on: f.due === 'OVERDUE',
+        apply: () => this.set('due', f.due === 'OVERDUE' ? '' : 'OVERDUE') },
+      { key: 'soon', label: 'Vence en 7 días', icon: 'calendar', value: money.format(s?.soonBalance ?? 0), color: 'text-blue-700',
+        sub: `${s?.soonCount ?? 0} compra(s) por vencer`, tip: 'Filtrar las que vencen esta semana', on: f.due === 'SOON',
+        apply: () => this.set('due', f.due === 'SOON' ? '' : 'SOON') },
+    ];
   });
 
-  get items() {
-    return this.form.controls.items as FormArray;
+  // ---- formulario de pago
+  // Una o varias formas de pago (Yape + Plin + efectivo…) en un solo registro
+  protected readonly payForm = this.fb.group({
+    paymentDate: this.fb.nonNullable.control(today(), Validators.required),
+    lines: this.fb.array<FormGroup>([], distinctOperations),
+  });
+  protected get payLines() {
+    return this.payForm.controls.lines as FormArray<FormGroup>;
   }
+  protected readonly payTotal = signal(0);
 
   constructor() {
-    this.form.valueChanges.subscribe(() => this.formValue.set(this.form.getRawValue()));
-    effect(() => {
-      this.planKey();
-      untracked(() => {
-        const v = this.formValue();
-        this.plan.set(buildPlan(this.formTotal() + this.formIgv(), this.count(), v.dueDate, v.every));
-      });
+    this.payForm.valueChanges.subscribe(() =>
+      this.payTotal.set(Math.round(this.payLines.controls.reduce((t, g) => t + (Number(g.value.amount) || 0), 0) * 100) / 100));
+  }
+
+  private payLine(methodId: number | null, amount: number) {
+    return this.fb.group({
+      paymentMethodId: this.fb.control<number | null>(methodId, Validators.required),
+      amount: this.fb.control<number | null>(amount > 0 ? amount : null, [Validators.required, Validators.min(0.01)]),
+      reference: this.fb.nonNullable.control('', {
+        validators: [operationRequired(() => this.methods())],
+        asyncValidators: [operationAvailable(this.api, () => this.methods())],
+      }),
     });
   }
 
-  stepCount(delta: number) {
-    const c = this.form.controls.installmentCount;
-    c.setValue(Math.min(36, Math.max(1, (Number(c.value) || 1) + delta)));
+  protected addPayLine(p: Purchase) {
+    const used = this.payLines.controls.map((g) => Number(g.value.paymentMethodId));
+    const free = this.methods().filter((m) => !used.includes(m.id));
+    const method = (free.find((m) => m.kind !== 'EFECTIVO') ?? free[0] ?? this.methods()[0])?.id ?? null;
+    this.payLines.push(this.payLine(method, Math.max(0, Math.round((p.balance - this.payTotal()) * 100) / 100)));
+    setTimeout(() => document.getElementById('pay-amount-' + (this.payLines.length - 1))?.focus(), 50);
   }
 
-  editPlan(i: number, field: keyof PlanRow, value: string | number) {
-    this.plan.update((rows) => rows.map((r, k) => (k === i ? { ...r, [field]: field === 'amount' ? Number(value) : value } : r)));
+  protected removePayLine(i: number) {
+    if (this.payLines.length > 1) this.payLines.removeAt(i);
   }
 
-  /** El fardo tiene control por lotes (pide código y vencimiento al comprar). */
-  hasLots(baleId: number): boolean {
-    return !!this.bales().find((b) => b.id === baleId)?.lotControl;
+  /** Ajusta la última forma de pago para que el total sea el indicado. */
+  protected setPayTarget(total: number) {
+    const last = this.payLines.at(this.payLines.length - 1);
+    const others = this.payLines.controls.slice(0, -1).reduce((t, g) => t + (Number(g.value.amount) || 0), 0);
+    last.controls['amount'].setValue(Math.max(0.01, Math.round((total - others) * 100) / 100));
   }
 
-  /** Próxima cuota con saldo (la que se paga primero). */
-  nextInstallment(p: Purchase): Installment | undefined {
-    return p.installments.find((c) => c.balance > 0);
+  protected lineNeedsRef(g: FormGroup) {
+    return !!this.methods().find((m) => m.id === Number(g.value.paymentMethodId))?.requiresReference;
+  }
+
+  protected lineRefError(g: FormGroup) {
+    return operationError(g.controls['reference']);
   }
 
   ngOnInit() {
-    this.fSupplier = this.supplierId() ? Number(this.supplierId()) : null;
+    if (this.supplierId()) this.filter.update((f) => ({ ...f, supplierId: Number(this.supplierId()) }));
+    this.loadCatalogs();
+    this.load();
+    this.loadStats();
+    this.destroyRef.onDestroy(() => {
+      clearTimeout(this.searchTimer);
+      clearTimeout(this.lotTimer);
+      clearTimeout(this.toastTimer);
+    });
+  }
+
+  private loadCatalogs() {
     this.api.suppliers().subscribe((s) => this.suppliers.set(s));
-    this.api.bales({ size: 100 }).subscribe((p) => this.bales.set(p.content));
-    this.loadOpened();
+    this.api.bales({ size: 500 }).subscribe((p) => this.bales.set(p.content));
+    this.api.paymentMethods().subscribe((m) => {
+      this.allMethods.set(m);
+      this.methods.set(m.filter((x) => x.active));
+    });
+    this.api.taxAffectations().subscribe((a) => this.affectations.set(a));
+  }
+
+  // ---------------------------------------------------------------- datos
+
+  protected load() {
+    if (this.dateError() || this.amountError()) return;
+    const id = ++this.requestId;
+    this.loading.set(true);
+    this.api.purchasePage(this.filter(), this.page(), this.size(), this.sort(), this.dir()).subscribe({
+      next: (p) => {
+        if (id !== this.requestId) return; // llegó tarde: ya se pidió otra página
+        if (p.totalPages && this.page() >= p.totalPages) {
+          this.page.set(p.totalPages - 1);
+          this.load();
+          return;
+        }
+        this.data.set(p);
+        this.loading.set(false);
+      },
+      error: (e) => {
+        if (id !== this.requestId) return;
+        this.loading.set(false);
+        this.data.set(this.data() ?? { content: [], page: 0, size: this.size(), totalElements: 0, totalPages: 0, sumTotal: 0, sumBalance: 0 });
+        this.error.set(errorMessage(e));
+      },
+    });
+  }
+
+  private loadStats() {
+    this.api.purchaseStats().subscribe({ next: (s) => this.stats.set(s), error: () => undefined });
+  }
+
+  protected reload() {
+    this.load();
+    this.loadStats();
+  }
+
+  // ---------------------------------------------------------------- filtros, orden y páginas
+
+  protected onSearch(value: string, now = false) {
+    this.search.set(value);
+    clearTimeout(this.searchTimer);
+    this.searchTimer = setTimeout(() => this.set('q', value.trim()), now ? 0 : 350);
+  }
+
+  protected onLot(value: string) {
+    this.lotSearch.set(value);
+    clearTimeout(this.lotTimer);
+    this.lotTimer = setTimeout(() => this.set('lot', value.trim()), 350);
+  }
+
+  protected set<K extends FilterKey>(key: K, value: PurchaseFilter[K]) {
+    if (this.filter()[key] === value) return;
+    this.filter.update((f) => ({ ...f, [key]: value }));
+    this.page.set(0);
     this.load();
   }
 
-  load() {
-    this.api
-      .purchases({ supplierId: this.fSupplier, status: this.fStatus, condition: this.fCondition, from: this.fFrom, to: this.fTo })
-      .subscribe((p) => this.list.set(p));
+  protected setRange(from: string, to: string) {
+    this.filter.update((f) => ({ ...f, from, to }));
+    this.page.set(0);
+    this.load();
   }
 
-  private loadOpened() {
-    this.api.valuation().subscribe((v) => this.opened.set(new Set(v.rows.filter((r) => r.opened).map((r) => r.baleId))));
+  protected setAmount(key: 'minTotal' | 'maxTotal', value: number | string | null) {
+    const n = value === null || value === '' ? null : Math.max(0, Number(value));
+    this.set(key, n === null || Number.isNaN(n) ? null : n);
   }
 
-  open(id: number) {
+  protected clear(keys: FilterKey[]) {
+    if (keys.includes('q')) this.search.set('');
+    if (keys.includes('lot')) this.lotSearch.set('');
+    this.filter.update((f) => ({ ...f, ...Object.fromEntries(keys.map((k) => [k, EMPTY_FILTER[k]])) }));
+    this.page.set(0);
+    this.load();
+  }
+
+  protected clearAll() {
+    this.search.set('');
+    this.lotSearch.set('');
+    this.filter.set({ ...EMPTY_FILTER });
+    this.page.set(0);
+    this.load();
+  }
+
+  protected toggleSort(col: PurchaseSort) {
+    if (this.sort() === col) this.dir.set(this.dir() === 'asc' ? 'desc' : 'asc');
+    else {
+      this.sort.set(col);
+      this.dir.set(col === 'supplier' || col === 'dueDate' ? 'asc' : 'desc');
+    }
+    this.page.set(0);
+    this.load();
+  }
+
+  protected setSortKey(key: string) {
+    const [col, dir] = key.split(':') as [PurchaseSort, 'asc' | 'desc'];
+    this.sort.set(col);
+    this.dir.set(dir);
+    this.page.set(0);
+    this.load();
+  }
+
+  protected sortIcon(col: PurchaseSort) {
+    return this.sort() !== col ? 'sort' : this.dir() === 'asc' ? 'sort-asc' : 'sort-desc';
+  }
+
+  protected go(p: number) {
+    const last = (this.data()?.totalPages ?? 1) - 1;
+    const next = Math.max(0, Math.min(p, last));
+    if (next === this.page()) return;
+    this.page.set(next);
+    this.load();
+  }
+
+  protected setSize(n: number) {
+    this.size.set(n);
+    this.page.set(0);
+    this.load();
+  }
+
+  // ---------------------------------------------------------------- utilidades de vista
+
+  protected docShort(d: string) {
+    return ({ FACTURA: 'FAC', BOLETA: 'BOL', GUIA_REMISION: 'GUÍA', NOTA_VENTA: 'NV', OTRO: 'OTRO' } as Record<string, string>)[d] ?? d;
+  }
+
+  /** Cuotas sin contar el adelanto. */
+  protected creditCount(p: Purchase) {
+    return p.installments.length - (this.hasAdvance(p) ? 1 : 0);
+  }
+
+  protected affName(code: string) {
+    const a = this.affectations().find((x) => x.code === code);
+    return a ? `${a.code} · ${a.description}` : code;
+  }
+
+  /** Un adelanto se guarda como la primera cuota, con la fecha de la compra. */
+  protected hasAdvance(p: Purchase) {
+    const first = p.installments[0];
+    return p.paymentCondition === 'CREDITO' && p.installments.length > 1 && !!first && first.dueDate === p.issueDate;
+  }
+  protected isAdvance(p: Purchase, c: Installment) {
+    return c.number === 1 && this.hasAdvance(p);
+  }
+
+  /** Próxima cuota con saldo (la que se paga primero). */
+  protected nextInstallment(p: Purchase): Installment | undefined {
+    return p.installments.find((c) => c.balance > 0);
+  }
+
+  /** Primera forma de pago que no es efectivo (los pagos de cuotas suelen ser transferencias). */
+  private defaultMethodId() {
+    const m = this.methods();
+    return (m.find((x) => x.kind !== 'EFECTIVO') ?? m[0])?.id ?? null;
+  }
+
+
+
+  // ---------------------------------------------------------------- detalle y acciones
+
+  protected open(id: number, focusPay = false) {
     this.error.set(null);
-    this.api.purchase(id).subscribe((p) => {
-      this.selected.set(p);
-      this.payForm.reset({ amount: this.nextInstallment(p)?.balance ?? p.balance, paymentDate: today(), method: 'TRANSFERENCIA', reference: '' });
+    this.api.purchase(id).subscribe({
+      next: (p) => {
+        this.selected.set(p);
+        this.resetPay(p);
+        if (focusPay) setTimeout(() => document.getElementById('pay-amount-0')?.focus(), 250);
+      },
+      error: (e) => this.notify('warn', errorMessage(e)),
     });
   }
 
-  // ---- formulario de compra
-  itemGroup() {
-    return this.fb.nonNullable.group({
-      baleId: [0, Validators.min(1)],
-      quantity: [1, [Validators.required, Validators.min(1)]],
-      unitCost: [0, [Validators.required, Validators.min(0.01)]],
-      lotCode: [''],
-      expiresAt: [''],
-    });
+  protected closeDetail() {
+    this.selected.set(null);
+    this.error.set(null);
   }
 
-  addItem() {
-    this.items.push(this.itemGroup());
+  protected onEscape() {
+    if (this.confirming()) this.confirming.set(null);
+    else if (this.selected()) this.closeDetail();
   }
 
-  newPurchase() {
-    this.form.reset({
-      issueDate: today(), paymentCondition: 'CREDITO', documentType: 'FACTURA', paymentMethod: 'TRANSFERENCIA',
-      installmentCount: 1, every: 'MES',
-    });
-    this.items.clear();
-    this.addItem();
+  private resetPay(p: Purchase) {
+    this.payLines.clear();
+    this.payLines.push(this.payLine(this.defaultMethodId(), this.nextInstallment(p)?.balance ?? p.balance));
+    this.payForm.controls.paymentDate.setValue(today());
+  }
+
+  protected newPurchase() {
     this.error.set(null);
     this.message.set(null);
+    this.selected.set(null);
     this.showForm.set(true);
   }
 
-  setCondition(c: PaymentCondition) {
-    this.form.controls.paymentCondition.setValue(c);
-    this.onSupplier();
+  protected onCreated(p: Purchase) {
+    this.showForm.set(false);
+    const credit = (this.hasAdvance(p) ? ' — adelanto S/ ' + p.paid.toFixed(2) + ' y' : ' —') + ' ' + this.creditCount(p) + ' cuota(s) en el calendario de pagos';
+    this.message.set(`Compra ${p.code} registrada por S/ ${p.total.toFixed(2)}${p.paymentCondition === 'CONTADO' ? ' (pagada)' : credit}`);
+    this.api.suppliers().subscribe((s) => this.suppliers.set(s)); // pudo crearse un proveedor nuevo
+    this.reload();
   }
 
-  /** Vencimiento sugerido = emisión + días de crédito del proveedor. */
-  onSupplier() {
-    const s = this.suppliers().find((x) => x.id === this.form.controls.supplierId.value);
-    const issue = this.form.controls.issueDate.value;
-    if (s && issue && this.form.controls.paymentCondition.value === 'CREDITO') {
-      const d = new Date(issue + 'T00:00:00');
-      d.setDate(d.getDate() + s.creditDays);
-      this.form.controls.dueDate.setValue(localIso(d));
-    }
-  }
-
-  save() {
-    const v = this.form.getRawValue();
-    const cash = v.paymentCondition === 'CONTADO';
+  protected pay(p: Purchase) {
+    this.error.set(null);
     this.busy.set(true);
-    this.error.set(null);
-    this.api
-      .createPurchase({
-        supplierId: v.supplierId,
-        documentType: v.documentType as Purchase['documentType'],
-        documentNumber: v.documentNumber || undefined,
-        issueDate: v.issueDate,
-        paymentCondition: v.paymentCondition,
-        dueDate: cash ? null : v.dueDate || null,
-        installments: cash ? undefined : this.plan().map((c) => ({ dueDate: c.dueDate, amount: Number(c.amount) })),
-        paymentMethod: cash ? (v.paymentMethod as Purchase['payments'][number]['method']) : null,
-        paymentReference: cash ? v.paymentReference || undefined : undefined,
-        notes: v.notes || undefined,
-        items: v.items.map((i: { baleId: number; quantity: number; unitCost: number; lotCode: string; expiresAt: string }) => ({
-          baleId: i.baleId,
-          quantity: Number(i.quantity),
-          unitCost: Number(i.unitCost),
-          ...(this.hasLots(i.baleId) ? { lotCode: i.lotCode || undefined, expiresAt: i.expiresAt || null } : {}),
-        })),
-      })
-      .subscribe({
-        next: (p) => {
-          this.busy.set(false);
-          this.showForm.set(false);
-          this.message.set(`Compra ${p.code} registrada por S/ ${p.total}${cash ? ' (pagada)' : ' — pendiente de pago'}`);
-          this.selected.set(p);
-          this.load();
-        },
-        error: (e) => {
-          this.busy.set(false);
-          this.error.set(errorMessage(e));
-        },
+    const lines = this.payLines.controls.map((g) => ({
+      paymentMethodId: Number(g.value.paymentMethodId),
+      amount: Math.round(Number(g.value.amount) * 100) / 100,
+      reference: String(g.value.reference ?? '').trim() || undefined,
+    }));
+    const how = lines.map((l) => this.methods().find((m) => m.id === l.paymentMethodId)?.name).join(' + ');
+    this.api.payPurchaseSplit(p.id, { paymentDate: this.payForm.controls.paymentDate.value, payments: lines }).subscribe({
+      next: (x) => this.afterChange(x, `Pago de S/ ${this.payTotal().toFixed(2)} (${how}) registrado en ${x.code}`),
+      error: (e) => {
+        this.busy.set(false);
+        this.error.set(errorMessage(e));
+      },
+    });
+  }
+
+  protected askVoidPayment(id: number, code: string) {
+    this.confirming.set({
+      title: `Anular el pago ${code}`,
+      text: 'El monto vuelve a quedar como saldo pendiente de la compra.',
+      action: 'Anular pago',
+      run: () => {
+        this.busy.set(true);
+        this.api.voidSupplierPayment(id).subscribe({
+          next: (x) => this.afterChange(x, `Pago ${code} anulado`),
+          error: (e) => this.failConfirm(e),
+        });
+      },
+    });
+  }
+
+  protected askVoid(p: Purchase) {
+    if (p.status === 'ANULADA') return;
+    if (p.paid > 0) {
+      this.confirming.set({
+        title: `No se puede anular ${p.code}`,
+        text: `Tiene pagos vigentes por S/ ${p.paid.toFixed(2)}. Primero anula sus pagos desde el detalle de la compra.`,
+        action: '', run: null,
       });
-  }
-
-  // ---- pagos y anulaciones
-  pay(p: Purchase) {
-    this.error.set(null);
-    const v = this.payForm.getRawValue();
-    this.api.payPurchase(p.id, { ...v, amount: Number(v.amount), method: v.method as never, reference: v.reference || undefined }).subscribe({
-      next: (x) => this.afterChange(x, `Pago registrado. Saldo: S/ ${x.balance}`),
-      error: (e) => this.error.set(errorMessage(e)),
+      return;
+    }
+    this.confirming.set({
+      title: `Anular la compra ${p.code}`,
+      text: `Se sacará del kardex y del stock lo comprado (S/ ${p.total.toFixed(2)} de ${p.supplierName}). No se puede deshacer.`,
+      action: 'Anular compra',
+      run: () => {
+        this.busy.set(true);
+        this.api.voidPurchase(p.id).subscribe({
+          next: (x) => this.afterChange(x, `Compra ${x.code} anulada`),
+          error: (e) => this.failConfirm(e),
+        });
+      },
     });
   }
 
-  voidPayment(id: number, code: string) {
-    if (!confirm(`¿Anular el pago ${code}? El saldo de la compra vuelve a quedar pendiente.`)) return;
-    this.api.voidSupplierPayment(id).subscribe({
-      next: (x) => this.afterChange(x, `Pago ${code} anulado`),
-      error: (e) => this.error.set(errorMessage(e)),
-    });
-  }
-
-  voidPurchase(p: Purchase) {
-    if (!confirm(`¿Anular la compra ${p.code}? Se sacará del kardex y del stock lo comprado.`)) return;
-    this.api.voidPurchase(p.id).subscribe({
-      next: (x) => this.afterChange(x, `Compra ${x.code} anulada`),
-      error: (e) => this.error.set(errorMessage(e)),
-    });
+  private failConfirm(e: unknown) {
+    this.busy.set(false);
+    this.confirming.set(null);
+    this.notify('warn', errorMessage(e));
   }
 
   private afterChange(p: Purchase, msg: string) {
-    this.selected.set(p);
-    this.message.set(msg);
-    this.payForm.reset({ amount: this.nextInstallment(p)?.balance ?? p.balance, paymentDate: today(), method: 'TRANSFERENCIA', reference: '' });
-    this.load();
+    this.busy.set(false);
+    this.confirming.set(null);
+    if (this.selected()) this.selected.set(p);
+    this.resetPay(p);
+    this.notify('ok', msg);
+    this.reload();
+  }
+
+  /** Descarga todas las compras que cumplen los filtros (no solo la página visible). */
+  protected exportCsv() {
+    this.exporting.set(true);
+    const pageSize = 100;
+    this.api.purchasePage(this.filter(), 0, pageSize, this.sort(), this.dir()).pipe(
+      switchMap((first) => first.totalPages <= 1 ? of([first]) : forkJoin([
+        of(first),
+        ...Array.from({ length: first.totalPages - 1 }, (_, i) =>
+          this.api.purchasePage(this.filter(), i + 1, pageSize, this.sort(), this.dir())),
+      ])),
+    ).subscribe({
+      next: (pages) => {
+        const rows = pages.flatMap((p) => p.content).map((p) => [
+          p.code, p.issueDate, p.supplierDocument, p.supplierName, DOC_LABEL(p.documentType), p.documentNumber,
+          p.paymentCondition === 'CONTADO' ? 'Contado' : 'Crédito', p.dueDate, p.subtotal, p.igv, p.total, p.paid,
+          p.status === 'ANULADA' ? 0 : p.balance, STATUS_LABEL[p.status],
+        ]);
+        downloadCsv(`compras_${isoOffset(0)}.csv`,
+          ['Código', 'Emisión', 'RUC/DNI', 'Proveedor', 'Comprobante', 'Número', 'Condición', 'Vence', 'Valor', 'IGV', 'Total', 'Pagado', 'Saldo', 'Estado'],
+          rows);
+        this.exporting.set(false);
+        this.notify('ok', `${rows.length} compra(s) exportadas`);
+      },
+      error: (e) => {
+        this.exporting.set(false);
+        this.notify('warn', errorMessage(e));
+      },
+    });
+  }
+
+  private notify(kind: 'ok' | 'warn', text: string) {
+    clearTimeout(this.toastTimer);
+    this.toast.set({ kind, text });
+    this.toastTimer = setTimeout(() => this.toast.set(null), 3200);
   }
 }

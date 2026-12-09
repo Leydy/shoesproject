@@ -19,19 +19,25 @@ import pe.shoesproject.security.domain.repositories.RoleRepository;
 import pe.shoesproject.security.domain.repositories.UserRepository;
 import pe.shoesproject.shared.exceptions.BusinessException;
 import pe.shoesproject.shared.exceptions.NotFoundException;
+import pe.shoesproject.shared.response.PageResponse;
 import pe.shoesproject.shared.tenant.CompanyDirectory;
 import pe.shoesproject.shared.tenant.TenantContext;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 
 /** Administración de la plataforma (solo superadmin): planes, alta de empresas, renovación y suspensión. */
 @ApplicationScoped
 public class PlatformService {
+
+    @jakarta.inject.Inject
+    pe.shoesproject.payments.domain.services.PaymentMethodService paymentMethods;
 
     @Inject
     PlanRepository plans;
@@ -102,6 +108,46 @@ public class PlatformService {
     }
 
     /**
+     * Empresas paginadas con filtros (como Proveedores). health: OPERATIVA, AL_DIA, POR_VENCER (vence en 7 días),
+     * NO_OPERATIVA, VENCIDA o SUSPENDIDA; sort: tradeName, expiresAt, monthlyPrice o createdAt.
+     */
+    @Transactional
+    public PageResponse<CompanyResponse> companyPage(String q, Long planId, String health, int page, int size, String sort, String dir) {
+        String text = q == null ? "" : q.trim().toLowerCase();
+        LocalDate today = LocalDate.now();
+        LocalDate soon = today.plusDays(7);
+        Comparator<Company> order = switch (sort == null ? "" : sort) {
+            case "expiresAt" -> Comparator.comparing(Company::getExpiresAt);
+            case "monthlyPrice" -> Comparator.comparing((Company c) -> c.getPlan().getMonthlyPrice());
+            case "createdAt" -> Comparator.comparing(Company::getCreatedAt, Comparator.nullsLast(Comparator.naturalOrder()));
+            default -> Comparator.comparing((Company c) -> c.getTradeName().toLowerCase());
+        };
+        if ("desc".equalsIgnoreCase(dir)) {
+            order = order.reversed();
+        }
+        List<Company> all = companies.listAll().stream()
+                .filter(c -> text.isEmpty() || (c.getTradeName() + " " + c.getLegalName() + " " + c.getSlug() + " "
+                        + Objects.toString(c.getRuc(), "") + " " + Objects.toString(c.getEmail(), "")).toLowerCase().contains(text))
+                .filter(c -> planId == null || c.getPlan().getId().equals(planId))
+                .filter(c -> health == null || health.isBlank() || switch (health.toUpperCase()) {
+                    case "OPERATIVA" -> c.isOperational();
+                    case "AL_DIA" -> c.isOperational() && c.getExpiresAt().isAfter(soon);
+                    case "POR_VENCER" -> c.isOperational() && !c.getExpiresAt().isAfter(soon);
+                    case "NO_OPERATIVA" -> !c.isOperational();
+                    case "VENCIDA" -> c.getStatus() != CompanyStatus.SUSPENDIDA && c.getExpiresAt().isBefore(today);
+                    case "SUSPENDIDA" -> c.getStatus() == CompanyStatus.SUSPENDIDA;
+                    default -> true;
+                })
+                .sorted(order.thenComparing(Company::getId))
+                .toList();
+        int pageSize = Math.min(Math.max(size, 1), 100);
+        int pageIndex = Math.max(page, 0);
+        int from = Math.min(pageIndex * pageSize, all.size());
+        List<CompanyResponse> content = all.subList(from, Math.min(from + pageSize, all.size())).stream().map(this::toDto).toList();
+        return new PageResponse<>(content, pageIndex, pageSize, all.size(), (int) Math.ceil(all.size() / (double) pageSize));
+    }
+
+    /**
      * Alta de una empresa lista para trabajar: sucursal principal, series B001/F001/NV01, plan contable y su usuario
      * administrador.
      */
@@ -149,6 +195,7 @@ public class PlatformService {
             s.setBranchId(main.getId());
             em.persist(s);
         }
+        paymentMethods.seedDefaults();
         em.createNativeQuery("""
                         INSERT INTO accounts (code, name, account_type, nature, level, parent_code, accepts_entries, active, created_at, company_id)
                         SELECT code, name, account_type, nature, level, parent_code, accepts_entries, TRUE, CURRENT_TIMESTAMP, ?1

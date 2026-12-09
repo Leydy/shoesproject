@@ -124,8 +124,16 @@ export const routes: Routes = [
         loadComponent: () => import('./domains/admin/accounting/cash-page').then((m) => m.CashPage),
       },
       {
+        path: 'price-lists',
+        loadComponent: () => import('./domains/admin/pricing/price-lists-page').then((m) => m.PriceListsPage),
+      },
+      {
         path: 'lots',
         loadComponent: () => import('./domains/admin/inventory/lots-page').then((m) => m.LotsPage),
+      },
+      {
+        path: 'stock-adjustments',
+        loadComponent: () => import('./domains/admin/inventory/adjustments-page').then((m) => m.AdjustmentsPage),
       },
       {
         path: 'transfers',
@@ -166,6 +174,14 @@ export const routes: Routes = [
         path: 'menu-options',
         loadComponent: () =>
           import('./domains/admin/access/menu-options-page').then((m) => m.MenuOptionsPage),
+      },
+      {
+        path: 'payment-methods',
+        loadComponent: () => import('./domains/admin/config/payment-methods-page').then((m) => m.PaymentMethodsPage),
+      },
+      {
+        path: 'tax-affectations',
+        loadComponent: () => import('./domains/admin/config/tax-affectations-page').then((m) => m.TaxAffectationsPage),
       },
       {
         path: 'account',

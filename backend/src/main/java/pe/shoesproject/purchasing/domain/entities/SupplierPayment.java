@@ -49,6 +49,11 @@ public class SupplierPayment extends AuditableEntity implements pe.shoesproject.
     @Column(length = 60)
     private String reference;
 
+    /** Forma de pago configurada por la empresa (Yape, Plin, Transferencia BCP…). {@code method} es su tipo base. */
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "payment_method_id")
+    private pe.shoesproject.payments.domain.entities.PaymentMethodConfig paymentMethod;
+
     @Column(length = 255)
     private String notes;
 }

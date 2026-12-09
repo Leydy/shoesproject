@@ -124,6 +124,20 @@ public class InventoryService {
         return toLine(m);
     }
 
+    /**
+     * Movimiento de un ajuste de inventario con varias líneas (el stock y los lotes los mueve quien llama).
+     * En ingresos {@code unitCost} vacío = costo promedio vigente; en salidas siempre sale al promedio.
+     */
+    public InventoryMovement registerAdjustment(Bale bale, boolean in, int qty, BigDecimal unitCost, String ref, String description) {
+        BigDecimal cost = in ? Optional.ofNullable(unitCost).orElseGet(() -> currentCost(bale.getId())) : null;
+        return post(bale, in ? MovementType.AJUSTE_ENTRADA : MovementType.AJUSTE_SALIDA, qty, cost, ref, description, null, null);
+    }
+
+    /** Costo promedio vigente del fardo en el kardex (0 si aún no tiene movimientos). */
+    public BigDecimal averageCost(Long baleId) {
+        return currentCost(baleId);
+    }
+
     /** Salida por venta (llamado al crear el pedido, con el fardo ya bloqueado). */
     public void registerSale(Order order) {
         for (OrderItem i : order.getItems()) {
@@ -238,6 +252,7 @@ public class InventoryService {
         LocalDate t = to != null ? to : LocalDate.now();
         Optional<InventoryMovement> before = movements.lastBefore(baleId, f.atStartOfDay());
         List<InventoryMovement> list = movements.between(baleId, f.atStartOfDay(), t.plusDays(1).atStartOfDay());
+        Map<Long, String> lotsByMovement = lotsOf(bale, list);
 
         int inQty = 0, outQty = 0;
         BigDecimal in = BigDecimal.ZERO, out = BigDecimal.ZERO;
@@ -255,7 +270,7 @@ public class InventoryService {
                 before.map(InventoryMovement::getBalanceQty).orElse(0),
                 before.map(InventoryMovement::getBalanceUnitCost).orElse(BigDecimal.ZERO),
                 before.map(InventoryMovement::getBalanceTotal).orElse(BigDecimal.ZERO),
-                list.stream().map(InventoryService::toLine).toList(),
+                list.stream().map(m -> toLine(m, lotsByMovement.get(m.getId()))).toList(),
                 inQty, in, outQty, out,
                 lastM != null ? lastM.getBalanceQty() : 0,
                 lastM != null ? lastM.getBalanceUnitCost() : BigDecimal.ZERO,
@@ -342,12 +357,222 @@ public class InventoryService {
     // ================================================================ mapeo
 
     static KardexLine toLine(InventoryMovement m) {
+        return toLine(m, null);
+    }
+
+    static KardexLine toLine(InventoryMovement m, String lots) {
         boolean e = m.isEntry();
         return new KardexLine(m.getId(), m.getMovementDate(), m.getType(), m.getType().label(), m.getDocumentRef(),
                 m.getDescription(),
                 e ? m.getQuantity() : null, e ? m.getUnitCost() : null, e ? m.getTotal() : null,
                 e ? null : m.getQuantity(), e ? null : m.getUnitCost(), e ? null : m.getTotal(),
-                m.getBalanceQty(), m.getBalanceUnitCost(), m.getBalanceTotal(), m.getCreatedBy());
+                m.getBalanceQty(), m.getBalanceUnitCost(), m.getBalanceTotal(), m.getCreatedBy(), lots);
+    }
+
+    /** Texto de lotes de cada movimiento del kardex: los que entraron con la compra o salieron con la venta. */
+    private Map<Long, String> lotsOf(Bale bale, List<InventoryMovement> list) {
+        if (!Boolean.TRUE.equals(bale.getLotControl()) || list.isEmpty()) {
+            return Map.of();
+        }
+        Set<Long> orderIds = list.stream().map(InventoryMovement::getOrderId).filter(Objects::nonNull).collect(Collectors.toSet());
+        Set<Long> purchaseIds = list.stream().map(InventoryMovement::getPurchaseId).filter(Objects::nonNull).collect(Collectors.toSet());
+        Map<Long, String> byOrder = new HashMap<>();
+        if (!orderIds.isEmpty()) {
+            em.createQuery("""
+                            from LotAllocation a join fetch a.lot l
+                            where a.sourceType = ?1 and a.sourceId in ?2 and l.bale.id = ?3 order by a.id""",
+                            pe.shoesproject.inventory.domain.entities.LotAllocation.class)
+                    .setParameter(1, pe.shoesproject.inventory.domain.entities.LotAllocation.ORDER)
+                    .setParameter(2, orderIds).setParameter(3, bale.getId()).getResultList()
+                    .forEach(a -> byOrder.merge(a.getSourceId(), a.getLot().getCode() + " ×" + a.getQuantity(), (x, y) -> x + " · " + y));
+        }
+        Map<Long, String> byPurchase = new HashMap<>();
+        if (!purchaseIds.isEmpty()) {
+            em.createQuery("from Lot l where l.purchaseId in ?1 and l.bale.id = ?2 order by l.id",
+                            pe.shoesproject.inventory.domain.entities.Lot.class)
+                    .setParameter(1, purchaseIds).setParameter(2, bale.getId()).getResultList()
+                    .forEach(l -> byPurchase.merge(l.getPurchaseId(), l.getCode() + " ×" + l.getInitialQty(), (x, y) -> x + " · " + y));
+        }
+        Map<Long, String> out = new HashMap<>();
+        for (InventoryMovement m : list) {
+            String t = m.getOrderId() != null ? byOrder.get(m.getOrderId())
+                    : m.getPurchaseId() != null ? byPurchase.get(m.getPurchaseId()) : null;
+            if (t != null) {
+                out.put(m.getId(), t);
+            }
+        }
+        return out;
+    }
+
+    // ---------------------------------------------------------------- utilidad por producto y por lote
+
+    /**
+     * Utilidad del periodo por producto y por lote. Las ventas se toman sin IGV (base imponible de cada venta).
+     * Por producto el costo es el del kardex (promedio ponderado); por lote, lo que costó ese lote en su compra
+     * (el stock sin lote usa el costo del kardex).
+     */
+    @Transactional
+    public ProfitReport profitReport(LocalDate from, LocalDate to) {
+        LocalDate f = from != null ? from : LocalDate.now().withDayOfMonth(1);
+        LocalDate t = to != null ? to : LocalDate.now();
+        List<OrderItem> items = em.createQuery("""
+                        select i from OrderItem i join fetch i.order o join fetch i.bale b left join fetch b.category
+                        where o.createdAt >= ?1 and o.createdAt < ?2 and o.status <> ?3""", OrderItem.class)
+                .setParameter(1, f.atStartOfDay()).setParameter(2, t.plusDays(1).atStartOfDay())
+                .setParameter(3, OrderStatus.CANCELADO).getResultList();
+        Set<Long> orderIds = items.stream().map(i -> i.getOrder().getId()).collect(Collectors.toSet());
+        Map<String, BigDecimal> costByOrderBale = orderIds.isEmpty() ? Map.of()
+                : movements.list("type = ?1 and orderId in ?2", MovementType.VENTA, orderIds).stream()
+                .collect(Collectors.toMap(m -> m.getOrderId() + ":" + m.getBale().getId(), InventoryMovement::getTotal, BigDecimal::add));
+        Map<String, Integer> qtyByOrderBale = new HashMap<>();
+        Map<String, BigDecimal> netByOrderBale = new HashMap<>();
+
+        record Acc(Bale bale, int[] qty, BigDecimal[] money, Set<Long> orders) {
+        }
+        Map<Long, Acc> byBale = new LinkedHashMap<>();
+        BigDecimal sales = BigDecimal.ZERO, cost = BigDecimal.ZERO, uncosted = BigDecimal.ZERO;
+        for (OrderItem i : items) {
+            Order o = i.getOrder();
+            BigDecimal net = o.getTotal() != null && o.getTotal().signum() > 0 && o.getTaxable() != null
+                    ? i.getSubtotal().multiply(o.getTaxable()).divide(o.getTotal(), 4, RoundingMode.HALF_UP) : i.getSubtotal();
+            String k = o.getId() + ":" + i.getBale().getId();
+            qtyByOrderBale.merge(k, i.getQuantity(), Integer::sum);
+            netByOrderBale.merge(k, net, BigDecimal::add);
+            Acc a = byBale.computeIfAbsent(i.getBale().getId(), x -> new Acc(i.getBale(), new int[1],
+                    new BigDecimal[]{BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO}, new HashSet<>()));
+            a.qty()[0] += i.getQuantity();
+            a.orders().add(o.getId());
+            a.money()[0] = a.money()[0].add(net);
+            sales = sales.add(net);
+        }
+        // El costo del kardex es por venta y fardo (puede haber varias líneas del mismo fardo)
+        for (Map.Entry<String, BigDecimal> e : netByOrderBale.entrySet()) {
+            Long baleId = Long.valueOf(e.getKey().split(":")[1]);
+            Acc a = byBale.get(baleId);
+            BigDecimal c = costByOrderBale.get(e.getKey());
+            if (c == null) {
+                a.money()[2] = a.money()[2].add(e.getValue());
+                uncosted = uncosted.add(e.getValue());
+            } else {
+                a.money()[1] = a.money()[1].add(c);
+                cost = cost.add(c);
+            }
+        }
+        List<ProductProfitRow> byProduct = byBale.values().stream().map(a -> {
+            BigDecimal s = a.money()[0], c = a.money()[1], un = a.money()[2];
+            BigDecimal costed = s.subtract(un);
+            BigDecimal p = costed.subtract(c);
+            return new ProductProfitRow(a.bale().getId(), a.bale().getCode(), a.bale().getName(),
+                    a.bale().getCategory() == null ? null : a.bale().getCategory().getName(), Boolean.TRUE.equals(a.bale().getLotControl()),
+                    a.qty()[0], money(s), money(c), money(p), pct(p, costed), money(un), a.orders().size());
+        }).sorted(Comparator.comparing(ProductProfitRow::profit).reversed()).toList();
+
+        // Por lote: lo que salió de cada lote en esas ventas
+        List<LotProfitRow> byLot = new ArrayList<>();
+        if (!orderIds.isEmpty()) {
+            List<pe.shoesproject.inventory.domain.entities.LotAllocation> allocs = em.createQuery("""
+                            from LotAllocation a join fetch a.lot l join fetch l.bale
+                            where a.sourceType = ?1 and a.sourceId in ?2 and a.returned = false""",
+                            pe.shoesproject.inventory.domain.entities.LotAllocation.class)
+                    .setParameter(1, pe.shoesproject.inventory.domain.entities.LotAllocation.ORDER).setParameter(2, orderIds)
+                    .getResultList();
+            Map<Long, String> purchaseCodes = purchaseCodes(allocs.stream().map(a -> a.getLot().getPurchaseId()).toList());
+            record LotAcc(pe.shoesproject.inventory.domain.entities.Lot lot, int[] qty, BigDecimal[] money, boolean[] kardex) {
+            }
+            Map<Long, LotAcc> acc = new LinkedHashMap<>();
+            for (var a : allocs) {
+                var lot = a.getLot();
+                String k = a.getSourceId() + ":" + lot.getBale().getId();
+                Integer lineQty = qtyByOrderBale.get(k);
+                if (lineQty == null || lineQty == 0) continue;
+                BigDecimal unitNet = netByOrderBale.get(k).divide(BigDecimal.valueOf(lineQty), 4, RoundingMode.HALF_UP);
+                BigDecimal unitCost = lot.getUnitCost();
+                boolean fromKardex = false;
+                if (unitCost == null && costByOrderBale.get(k) != null) {
+                    unitCost = costByOrderBale.get(k).divide(BigDecimal.valueOf(lineQty), 4, RoundingMode.HALF_UP);
+                    fromKardex = true;
+                }
+                LotAcc la = acc.computeIfAbsent(lot.getId(), x -> new LotAcc(lot, new int[1],
+                        new BigDecimal[]{BigDecimal.ZERO, BigDecimal.ZERO}, new boolean[]{false, false}));
+                la.qty()[0] += a.getQuantity();
+                la.money()[0] = la.money()[0].add(unitNet.multiply(BigDecimal.valueOf(a.getQuantity())));
+                if (unitCost == null) {
+                    la.kardex()[1] = true; // sin costo
+                } else {
+                    la.money()[1] = la.money()[1].add(unitCost.multiply(BigDecimal.valueOf(a.getQuantity())));
+                }
+                la.kardex()[0] |= fromKardex;
+            }
+            for (LotAcc la : acc.values()) {
+                var lot = la.lot();
+                BigDecimal s = la.money()[0], c = la.money()[1];
+                BigDecimal p = la.kardex()[1] ? null : s.subtract(c);
+                BigDecimal unit = la.qty()[0] == 0 || la.kardex()[1] ? null : c.divide(BigDecimal.valueOf(la.qty()[0]), 2, RoundingMode.HALF_UP);
+                byLot.add(new LotProfitRow(lot.getId(), lot.getCode(), lot.getBale().getId(), lot.getBale().getCode(), lot.getBale().getName(),
+                        lot.getSupplierName(), lot.getPurchaseId() == null ? null : purchaseCodes.get(lot.getPurchaseId()), lot.getExpiresAt(),
+                        la.qty()[0], unit, money(s), la.kardex()[1] ? null : money(c), p == null ? null : money(p),
+                        p == null ? null : pct(p, s), la.kardex()[0]));
+            }
+            byLot.sort(Comparator.comparing(LotProfitRow::baleCode).thenComparing(LotProfitRow::lotCode));
+        }
+        BigDecimal costed = sales.subtract(uncosted);
+        BigDecimal profit = costed.subtract(cost);
+        return new ProfitReport(f, t, orderIds.size(), money(sales), money(cost), money(profit), pct(profit, costed),
+                money(uncosted), byProduct, byLot);
+    }
+
+    /** Inventario por lote: lo que queda de cada lote (todas las sucursales), su costo y su vencimiento. */
+    @Transactional
+    public List<LotStockRow> stockByLot(boolean onlyWithStock) {
+        List<pe.shoesproject.inventory.domain.entities.Lot> lots = em.createQuery("""
+                        from Lot l join fetch l.bale b where b.lotControl = true and l.active = true
+                        order by b.code, case when l.expiresAt is null then 1 else 0 end, l.expiresAt, l.receivedDate, l.id""",
+                        pe.shoesproject.inventory.domain.entities.Lot.class).getResultList();
+        if (lots.isEmpty()) return List.of();
+        List<Long> ids = lots.stream().map(pe.shoesproject.inventory.domain.entities.Lot::getId).toList();
+        Map<Long, Integer> stock = em.createQuery("select s.lot.id, sum(s.stock) from LotStock s where s.lot.id in ?1 group by s.lot.id", Object[].class)
+                .setParameter(1, ids).getResultList().stream()
+                .collect(Collectors.toMap(r -> (Long) r[0], r -> ((Number) r[1]).intValue()));
+        Map<Long, Integer> sold = em.createQuery("""
+                        select a.lot.id, sum(a.quantity) from LotAllocation a
+                        where a.lot.id in ?1 and a.sourceType = ?2 and a.returned = false group by a.lot.id""", Object[].class)
+                .setParameter(1, ids).setParameter(2, pe.shoesproject.inventory.domain.entities.LotAllocation.ORDER)
+                .getResultList().stream().collect(Collectors.toMap(r -> (Long) r[0], r -> ((Number) r[1]).intValue()));
+        Map<Long, InventoryMovement> balances = movements.currentBalances();
+        Map<Long, String> purchaseCodes = purchaseCodes(lots.stream().map(pe.shoesproject.inventory.domain.entities.Lot::getPurchaseId).toList());
+        LocalDate today = LocalDate.now();
+        List<LotStockRow> out = new ArrayList<>();
+        for (var l : lots) {
+            int st = stock.getOrDefault(l.getId(), 0);
+            if (onlyWithStock && st <= 0) continue;
+            BigDecimal unit = l.getUnitCost();
+            boolean kardex = false;
+            if (unit == null && balances.get(l.getBale().getId()) != null) {
+                unit = balances.get(l.getBale().getId()).getBalanceUnitCost();
+                kardex = true;
+            }
+            Long days = l.getExpiresAt() == null ? null : java.time.temporal.ChronoUnit.DAYS.between(today, l.getExpiresAt());
+            String status = st == 0 ? "AGOTADO" : days == null ? "VIGENTE" : days < 0 ? "VENCIDO"
+                    : days <= LotService.EXPIRING_DAYS ? "POR_VENCER" : "VIGENTE";
+            out.add(new LotStockRow(l.getId(), l.getCode(), l.getBale().getId(), l.getBale().getCode(), l.getBale().getName(),
+                    l.getSupplierName(), l.getPurchaseId() == null ? null : purchaseCodes.get(l.getPurchaseId()), l.getReceivedDate(),
+                    l.getExpiresAt(), days, status, l.getInitialQty(), sold.getOrDefault(l.getId(), 0), st,
+                    unit == null ? null : unit.setScale(2, RoundingMode.HALF_UP),
+                    unit == null ? null : money(unit.multiply(BigDecimal.valueOf(st))), kardex));
+        }
+        return out;
+    }
+
+    private Map<Long, String> purchaseCodes(List<Long> ids) {
+        List<Long> list = ids.stream().filter(Objects::nonNull).distinct().toList();
+        if (list.isEmpty()) return Map.of();
+        return em.createQuery("select p.id, p.code from Purchase p where p.id in ?1", Object[].class).setParameter(1, list)
+                .getResultList().stream().collect(Collectors.toMap(r -> (Long) r[0], r -> (String) r[1]));
+    }
+
+    private static BigDecimal pct(BigDecimal part, BigDecimal base) {
+        return base == null || base.signum() == 0 ? BigDecimal.ZERO
+                : part.multiply(BigDecimal.valueOf(100)).divide(base, 2, RoundingMode.HALF_UP);
     }
 
     private static BigDecimal money(BigDecimal v) {

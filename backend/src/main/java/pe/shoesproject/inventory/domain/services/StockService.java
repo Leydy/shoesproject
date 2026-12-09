@@ -65,6 +65,67 @@ public class StockService {
         return allocations;
     }
 
+    /**
+     * Venta eligiendo lotes: {@code picks} (lote → cantidad) dice de qué lote sale cada parte; lo que falte para
+     * completar {@code qty} sale solo, primero del que vence antes (FEFO) o del más antiguo (FIFO).
+     */
+    public List<LotAllocation> take(Bale bale, Long branchId, int qty, Map<Long, Integer> picks) {
+        if (picks == null || picks.isEmpty()) {
+            return take(bale, branchId, qty);
+        }
+        if (!lotControl(bale)) {
+            throw new BusinessException(bale.getCode() + " no lleva control por lotes");
+        }
+        int picked = picks.values().stream().mapToInt(Integer::intValue).sum();
+        if (picked > qty) {
+            throw new BusinessException("Los lotes elegidos de " + bale.getCode() + " suman " + picked + " y la línea tiene " + qty);
+        }
+        BranchStock row = row(branchId, bale);
+        if (row.getStock() < qty) {
+            throw new BusinessException(notEnough(bale, branchId, row.getStock(), qty));
+        }
+        reconcile(bale, branchId, row.getStock());
+        List<LotAllocation> out = new ArrayList<>();
+        for (Map.Entry<Long, Integer> e : picks.entrySet()) {
+            Lot lot = em.find(Lot.class, e.getKey());
+            if (lot == null || !lot.getBale().getId().equals(bale.getId())) {
+                throw new BusinessException("El lote elegido no es de " + bale.getCode());
+            }
+            LotStock ls = lotRow(lot, branchId);
+            if (ls.getStock() < e.getValue()) {
+                throw new BusinessException("Del lote " + lot.getCode() + " de " + bale.getCode() + " solo quedan "
+                        + ls.getStock() + " en esta tienda");
+            }
+            ls.setStock(ls.getStock() - e.getValue());
+            LotAllocation a = allocation(lot, branchId, e.getValue(), null, null);
+            em.persist(a);
+            out.add(a);
+        }
+        out.addAll(takeFefo(bale, branchId, qty - picked));
+        row.setStock(row.getStock() - qty);
+        bale.setStock(bale.getStock() - qty);
+        return out;
+    }
+
+    /** Lote que se puede vender en la sucursal, en el orden en que deben salir (vence antes / más antiguo). */
+    public record LotForSale(Long lotId, String code, LocalDate receivedDate, LocalDate expiresAt, Long daysToExpire,
+                             int stock, String supplierName, Long purchaseId) {
+    }
+
+    public List<LotForSale> lotsForSale(Bale bale, Long branchId) {
+        if (!lotControl(bale)) {
+            return List.of();
+        }
+        reconcile(bale, branchId, row(branchId, bale).getStock());
+        LocalDate today = LocalDate.now();
+        return lotRows(bale, branchId).stream().map(ls -> {
+            Lot l = ls.getLot();
+            return new LotForSale(l.getId(), l.getCode(), l.getReceivedDate(), l.getExpiresAt(),
+                    l.getExpiresAt() == null ? null : java.time.temporal.ChronoUnit.DAYS.between(today, l.getExpiresAt()),
+                    ls.getStock(), l.getSupplierName(), l.getPurchaseId());
+        }).toList();
+    }
+
     /** Ingresa fardos a una sucursal (devolución, sobrante…). Con lotes, van al lote «SIN-LOTE». */
     public void put(Bale bale, Long branchId, int qty) {
         BranchStock row = row(branchId, bale);
@@ -142,6 +203,42 @@ public class StockService {
         return lot;
     }
 
+    /** Prefijo de los códigos de lote automáticos: L-000001, L-000002… (correlativo por empresa). */
+    public static final String AUTO_PREFIX = "L-";
+
+    /** Los próximos {@code count} códigos de lote automáticos, de uno en uno. */
+    public List<String> nextLotCodes(int count) {
+        return nextLotCodes(count, List.of());
+    }
+
+    /** Igual, saltando también los códigos que ya vienen en la misma operación. */
+    public List<String> nextLotCodes(int count, java.util.Collection<String> alsoUsed) {
+        long last = java.util.stream.Stream.concat(
+                        em.createQuery("select l.code from Lot l where l.code like :p", String.class)
+                                .setParameter("p", AUTO_PREFIX + "%").getResultStream(),
+                        alsoUsed.stream().map(c -> c.trim().toUpperCase()).filter(c -> c.startsWith(AUTO_PREFIX)))
+                .map(c -> c.substring(AUTO_PREFIX.length()))
+                .filter(n -> n.matches("\\d{1,12}"))
+                .mapToLong(Long::parseLong).max().orElse(0);
+        List<String> out = new java.util.ArrayList<>();
+        for (int k = 1; k <= Math.max(1, Math.min(count, 200)); k++) {
+            out.add(AUTO_PREFIX + String.format("%06d", last + k));
+        }
+        return out;
+    }
+
+    /** ¿El código de lote ya lo usa otra compra de la empresa? (en una misma compra se puede repetir entre fardos) */
+    public boolean lotCodeTaken(String code, Long purchaseId) {
+        return em.createQuery("select count(l) from Lot l where upper(l.code) = ?1 and (l.purchaseId is null or l.purchaseId <> ?2)", Long.class)
+                .setParameter(1, code.trim().toUpperCase()).setParameter(2, purchaseId).getSingleResult() > 0;
+    }
+
+    /** Lotes que creó una compra para un fardo. */
+    public List<Lot> lotsOfPurchase(Long purchaseId, Long baleId) {
+        return em.createQuery("from Lot l where l.purchaseId = ?1 and l.bale.id = ?2 order by l.id", Lot.class)
+                .setParameter(1, purchaseId).setParameter(2, baleId).getResultList();
+    }
+
     /** Lote creado por una compra para un fardo (si el fardo tiene control por lotes). */
     public Optional<Lot> lotOfPurchase(Long purchaseId, Long baleId) {
         return em.createQuery("from Lot l where l.purchaseId = ?1 and l.bale.id = ?2", Lot.class)
@@ -185,6 +282,10 @@ public class StockService {
     /** Reparte la salida entre lotes: primero el que vence antes; sin vencimiento, el más antiguo. */
     private List<LotAllocation> takeLots(Bale bale, Long branchId, int branchStock, int qty) {
         reconcile(bale, branchId, branchStock);
+        return takeFefo(bale, branchId, qty);
+    }
+
+    private List<LotAllocation> takeFefo(Bale bale, Long branchId, int qty) {
         List<LotAllocation> out = new ArrayList<>();
         int left = qty;
         for (LotStock ls : lotRows(bale, branchId)) {

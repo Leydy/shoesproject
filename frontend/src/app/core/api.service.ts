@@ -1,4 +1,4 @@
-import { HttpClient, HttpErrorResponse, HttpParams } from '@angular/common/http';
+import { HttpClient, HttpErrorResponse, HttpEvent, HttpParams } from '@angular/common/http';
 import { inject, Injectable } from '@angular/core';
 import { map, Observable } from 'rxjs';
 import {
@@ -18,6 +18,10 @@ import {
   Receipt,
   ReceiptRequest,
   Receivables,
+  ScheduledReceivable,
+  CustomerCollectRequest,
+  CustomerCollectResult,
+  CustomerLedger,
   TaxBooks,
   TrialBalance,
   AppUser,
@@ -34,6 +38,10 @@ import {
   KardexLine,
   MovementType,
   Payables,
+  PayablesLedger,
+  LookupResult,
+  SupplierPayRequest,
+  SupplierPayResult,
   ScheduledInstallment,
   BranchStockRow,
   StockTransfer,
@@ -44,8 +52,21 @@ import {
   Profit,
   Purchase,
   PurchaseRequest,
+  DocumentCheck,
+  PurchaseFilter,
+  PurchasePage,
+  PurchaseSort,
+  PurchaseStats,
+  PaymentMethodConfig,
+  PaymentMethodRequest,
+  ReferenceCheck,
+  TaxAffectation,
+  TaxAffectationRequest,
   Supplier,
+  SupplierFilter,
   SupplierPayment,
+  SupplierSort,
+  SupplierStats,
   SupplierRequest,
   Valuation,
   Reservation,
@@ -54,11 +75,18 @@ import {
   StoreInfo,
   Tracking,
   CustomerRequest,
+  CustomerRow,
+  CustomerFilter,
+  CustomerSort,
+  CustomerStats,
   MenuGroup,
   MenuGroupRequest,
   MenuOption,
   MenuOptionRequest,
   Order,
+  OrderFilter,
+  OrderSort,
+  OrderStats,
   OrderRequest,
   DocumentSeries,
   PlatformSummary,
@@ -66,6 +94,8 @@ import {
   PlanRequest,
   Company,
   CompanyCreateRequest,
+  CompanyFilter,
+  CompanySort,
   CompanyUpdateRequest,
   CompanyProfile,
   TaxRegime,
@@ -77,6 +107,17 @@ import {
   Page,
   RoleRequest,
   UserRequest,
+  CellPrice,
+  PriceGrid,
+  PriceList,
+  PriceListRequest,
+  SavePricesResult,
+  LotStockRow,
+  ProfitReport,
+  SaleLot,
+  ScanResult,
+  EffectivePrice,
+  PriceOption,
 } from './models';
 
 const API = '/api/v1';
@@ -111,16 +152,66 @@ export class ApiService {
   bales(q: Query = {}) {
     return this.get<Page<Bale>>('/bales', q);
   }
+  /** Lista paginada del panel con filtros y orden. */
+  balePage(f: import('./models').BaleFilter, page: number, size: number, sort: import('./models').BaleSort, dir: 'asc' | 'desc') {
+    return this.get<Page<Bale>>('/bales/page', { ...f, page, size, sort, dir });
+  }
+  baleStats() {
+    return this.get<import('./models').BaleStats>('/bales/stats');
+  }
+  /** Busca lo escaneado: código de barras, código del fardo o código de lote. */
+  scanCode(code: string) {
+    return this.get<ScanResult>(`/bales/scan/${encodeURIComponent(code.trim())}`);
+  }
+  /** Lotes que se pueden vender del fardo en esta tienda (el primero debe salir antes). */
+  lotsForSale(baleId: number) {
+    return this.get<SaleLot[]>('/lots/for-sale', { baleId });
+  }
   saveBale(b: BaleRequest, id?: number) {
     return id ? this.put<Bale>(`/bales/${id}`, b) : this.post<Bale>('/bales', b);
   }
   deleteBale(id: number) {
     return this.delete(`/bales/${id}`);
   }
+  /** Galería del fardo en orden (la primera es la principal). */
+  /** Fotos de todos los fardos de la tienda (fardo → URLs en orden). */
+  baleGallery() {
+    return this.get<Record<number, string[]>>('/bales/gallery');
+  }
+  baleImages(id: number) {
+    return this.get<import('./models').BaleImage[]>(`/bales/${id}/images`);
+  }
+  /** Sube imágenes (multipart, campo «files»); emite los eventos de progreso y al final la galería. */
+  uploadBaleImages(id: number, files: File[]): Observable<HttpEvent<ApiResponse<import('./models').BaleImage[]>>> {
+    const form = new FormData();
+    files.forEach((f) => form.append('files', f, f.name));
+    return this.http.post<ApiResponse<import('./models').BaleImage[]>>(`${API}/bales/${id}/images/upload`, form, {
+      reportProgress: true,
+      observe: 'events',
+    });
+  }
+  addBaleImageUrl(id: number, url: string) {
+    return this.post<import('./models').BaleImage[]>(`/bales/${id}/images/url`, { url });
+  }
+  reorderBaleImages(id: number, ids: number[]) {
+    return this.put<import('./models').BaleImage[]>(`/bales/${id}/images/order`, ids);
+  }
+  deleteBaleImage(imageId: number) {
+    return this.http.delete<ApiResponse<import('./models').BaleImage[]>>(`${API}/bales/images/${imageId}`).pipe(map((r) => r.data));
+  }
 
   // ---- Clientes
   customers(q: Query = {}) {
     return this.get<Page<Customer>>('/customers', q);
+  }
+  customerPage(f: CustomerFilter, page: number, size: number, sort: CustomerSort, dir: 'asc' | 'desc') {
+    return this.get<Page<CustomerRow>>('/customers/page', { ...f, page, size, sort, dir });
+  }
+  customerStats() {
+    return this.get<CustomerStats>('/customers/stats');
+  }
+  deleteCustomer(id: number) {
+    return this.delete(`/customers/${id}`);
   }
   saveCustomer(c: CustomerRequest, id?: number) {
     return id ? this.put<Customer>(`/customers/${id}`, c) : this.post<Customer>('/customers', c);
@@ -136,6 +227,13 @@ export class ApiService {
   createOrder(o: OrderRequest) {
     return this.post<Order>('/orders', o);
   }
+  orderPage(f: OrderFilter, page: number, size: number, sort: OrderSort, dir: 'asc' | 'desc') {
+    return this.get<Page<Order>>('/orders/page', { ...f, page, size, sort, dir });
+  }
+  orderStats(f: OrderFilter) {
+    const { status: _s, balance: _b, ...rest } = f;
+    return this.get<OrderStats>('/orders/stats', rest);
+  }
 
   // ---- Plataforma (superadmin)
   platformSummary() {
@@ -149,6 +247,9 @@ export class ApiService {
   }
   companies() {
     return this.get<Company[]>('/platform/companies');
+  }
+  companyPage(f: CompanyFilter, page: number, size: number, sort: CompanySort, dir: 'asc' | 'desc') {
+    return this.get<Page<Company>>('/platform/companies/page', { ...f, page, size, sort, dir });
   }
   createCompany(c: CompanyCreateRequest) {
     return this.post<Company>('/platform/companies', c);
@@ -239,6 +340,22 @@ export class ApiService {
   }
   receivables() {
     return this.get<Receivables>('/receivables');
+  }
+  /** Cuotas por cobrar de todos los clientes (calendario). */
+  receivablesSchedule() {
+    return this.get<ScheduledReceivable[]>('/receivables/schedule');
+  }
+  /** Cobra a un cliente con varias formas de pago; se aplica a sus cuotas de la que vence antes a la última. */
+  collectFromCustomer(customerId: number, r: CustomerCollectRequest) {
+    return this.post<CustomerCollectResult>(`/receivables/customers/${customerId}/receipts`, r);
+  }
+  /** Estado de cuenta (deudas | cobros) de un cliente o de todos. */
+  receivablesLedger(q: { customerId?: number | null; from?: string; to?: string } = {}) {
+    const query: Query = {};
+    if (q.customerId) query['customerId'] = q.customerId;
+    if (q.from) query['from'] = q.from;
+    if (q.to) query['to'] = q.to;
+    return this.get<CustomerLedger>('/receivables/ledger', query);
   }
 
   // ---- Caja
@@ -391,11 +508,26 @@ export class ApiService {
   suppliers(q = '') {
     return this.get<Supplier[]>('/suppliers', { q });
   }
+  supplierPage(f: SupplierFilter, page: number, size: number, sort: SupplierSort, dir: 'asc' | 'desc') {
+    return this.get<Page<Supplier>>('/suppliers/page', { ...f, page, size, sort, dir });
+  }
+  supplierStats() {
+    return this.get<SupplierStats>('/suppliers/stats');
+  }
+  checkSupplierDocument(documentNumber: string, excludeId?: number | null) {
+    return this.get<DocumentCheck>('/suppliers/check-document', { documentNumber, excludeId });
+  }
   saveSupplier(s: SupplierRequest, id?: number) {
     return id ? this.put<Supplier>(`/suppliers/${id}`, s) : this.post<Supplier>('/suppliers', s);
   }
   deleteSupplier(id: number) {
     return this.delete(`/suppliers/${id}`);
+  }
+  purchasePage(f: Partial<PurchaseFilter>, page: number, size: number, sort: PurchaseSort, dir: 'asc' | 'desc') {
+    return this.get<PurchasePage>('/purchases/page', { ...f, page, size, sort, dir } as Query);
+  }
+  purchaseStats() {
+    return this.get<PurchaseStats>('/purchases/stats');
   }
   purchases(q: Query = {}) {
     return this.get<Purchase[]>('/purchases', q);
@@ -403,6 +535,34 @@ export class ApiService {
   purchase(id: number) {
     return this.get<Purchase>(`/purchases/${id}`);
   }
+  // ---- Formas de pago y afectación IGV
+  paymentMethods(onlyActive = false) {
+    return this.get<PaymentMethodConfig[]>('/payment-methods', { active: onlyActive });
+  }
+  savePaymentMethod(m: PaymentMethodRequest, id?: number) {
+    return id ? this.put<PaymentMethodConfig>(`/payment-methods/${id}`, m) : this.post<PaymentMethodConfig>('/payment-methods', m);
+  }
+  deletePaymentMethod(id: number) {
+    return this.delete(`/payment-methods/${id}`);
+  }
+  checkOperationNumber(methodId: number, reference: string) {
+    return this.get<ReferenceCheck>('/payment-methods/check-reference', { methodId, reference });
+  }
+  /** Próximos códigos de lote automáticos (L-000001…). */
+  nextLotCodes(count = 1) {
+    return this.get<string[]>('/lots/next-codes', { count });
+  }
+  /** true si ya existe un lote con ese código. */
+  lotCodeTaken(code: string) {
+    return this.get<boolean>('/lots/check-code', { code });
+  }
+  taxAffectations(onlyActive = false) {
+    return this.get<TaxAffectation[]>('/tax-affectations', { active: onlyActive });
+  }
+  saveTaxAffectation(t: TaxAffectationRequest, code?: string) {
+    return code ? this.put<TaxAffectation>(`/tax-affectations/${code}`, t) : this.post<TaxAffectation>('/tax-affectations', t);
+  }
+
   createPurchase(p: PurchaseRequest) {
     return this.post<Purchase>('/purchases', p);
   }
@@ -411,6 +571,10 @@ export class ApiService {
   }
   payPurchase(id: number, p: PaymentRequest) {
     return this.post<Purchase>(`/purchases/${id}/payments`, p);
+  }
+  /** Pago de una compra con varias formas de pago a la vez (todo o nada). */
+  payPurchaseSplit(id: number, r: SupplierPayRequest) {
+    return this.post<Purchase>(`/purchases/${id}/payments/split`, r);
   }
   voidSupplierPayment(id: number) {
     return this.post<Purchase>(`/supplier-payments/${id}/void`, {});
@@ -424,6 +588,30 @@ export class ApiService {
   payablesSchedule() {
     return this.get<ScheduledInstallment[]>('/payables/schedule');
   }
+  /** Busca un proveedor por RUC/DNI: base local y, si no está, SUNAT (lo registra). */
+  lookupSupplier(document: string) {
+    return this.post<LookupResult<Supplier>>(`/suppliers/lookup/${encodeURIComponent(document)}`, {});
+  }
+  /** Busca un cliente por DNI/RUC: base local y, si no está, SUNAT (lo registra). */
+  lookupCustomer(document: string) {
+    return this.post<LookupResult<Customer>>(`/customers/lookup/${encodeURIComponent(document)}`, {});
+  }
+  /** Solo consulta SUNAT para completar un formulario (no registra). */
+  consultDocument(document: string) {
+    return this.get<LookupResult<void>>(`/document-lookup/${encodeURIComponent(document)}`);
+  }
+  /** Pago a un proveedor con varias formas de pago; se aplica a sus cuotas de la más antigua a la más nueva. */
+  paySupplier(supplierId: number, r: SupplierPayRequest) {
+    return this.post<SupplierPayResult>(`/suppliers/${supplierId}/payments`, r);
+  }
+  /** Estado de cuenta (deudas | pagos) de un proveedor o de todos. */
+  payablesLedger(q: { supplierId?: number | null; from?: string; to?: string } = {}) {
+    const query: Query = {};
+    if (q.supplierId) query['supplierId'] = q.supplierId;
+    if (q.from) query['from'] = q.from;
+    if (q.to) query['to'] = q.to;
+    return this.get<PayablesLedger>('/payables/ledger', query);
+  }
 
   // ---- Inventario y kardex
   kardex(baleId: number, q: Query = {}) {
@@ -435,7 +623,26 @@ export class ApiService {
   adjustInventory(body: { baleId: number; type: MovementType; quantity: number; unitCost?: number | null; reason: string }) {
     return this.post<KardexLine>('/inventory/adjustments', body);
   }
-  valuation() {
+  profitReport(q: Query = {}) {
+    return this.get<ProfitReport>('/inventory/profit-report', q);
+  }
+  stockByLot(all = false) {
+    return this.get<LotStockRow[]>('/inventory/lots', { all });
+  }
+  adjustments(f: import('./models').AdjustmentFilter, page: number, size: number, sort: string, dir: 'asc' | 'desc') {
+    const params = Object.fromEntries(Object.entries({ ...f, page, size, sort, dir }).filter(([, v]) => v !== '' && v !== null && v !== undefined));
+    return this.get<Page<import('./models').InventoryAdjustment>>('/stock-adjustments', params as Record<string, string | number>);
+  }
+  adjustmentStats() {
+    return this.get<import('./models').AdjustmentStats>('/stock-adjustments/stats');
+  }
+  adjustmentReasons() {
+    return this.get<import('./models').AdjustmentReason[]>('/stock-adjustments/reasons');
+  }
+  createAdjustment(r: import('./models').InventoryAdjustmentRequest) {
+    return this.post<import('./models').InventoryAdjustment>('/stock-adjustments', r);
+  }
+    valuation() {
     return this.get<Valuation>('/inventory/valuation');
   }
   profit(q: Query = {}) {
@@ -445,6 +652,33 @@ export class ApiService {
   // ---- Mi cuenta
   changePassword(currentPassword: string, newPassword: string) {
     return this.put<void>('/auth/password', { currentPassword, newPassword });
+  }
+
+  // ---- listas de precios
+  priceLists() {
+    return this.get<PriceList[]>('/price-lists');
+  }
+  createPriceList(r: PriceListRequest) {
+    return this.post<PriceList>('/price-lists', r);
+  }
+  updatePriceList(id: number, r: PriceListRequest) {
+    return this.put<PriceList>(`/price-lists/${id}`, r);
+  }
+  deletePriceList(id: number) {
+    return this.delete(`/price-lists/${id}`);
+  }
+  priceGrid(id: number) {
+    return this.get<PriceGrid>(`/price-lists/${id}/grid`);
+  }
+  /** Todos los precios asignados al producto hoy, del más caro al más barato. */
+  priceOptions(baleId: number) {
+    return this.get<PriceOption[]>('/price-lists/options', { baleId });
+  }
+  effectivePrice(baleId: number, lotId?: number | null) {
+    return this.get<EffectivePrice>('/price-lists/effective', { baleId, lotId });
+  }
+  savePrices(id: number, prices: CellPrice[]) {
+    return this.put<SavePricesResult>(`/price-lists/${id}/prices`, { prices });
   }
 
   // ---- helpers

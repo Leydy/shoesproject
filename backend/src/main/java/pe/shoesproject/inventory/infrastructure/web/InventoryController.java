@@ -12,6 +12,7 @@ import pe.shoesproject.security.domain.entities.Roles;
 import pe.shoesproject.shared.response.ApiResponse;
 
 import java.time.LocalDate;
+import java.util.List;
 
 /** Kardex valorizado, saldo inicial, ajustes, inventario valorizado y utilidad (solo ADMIN). */
 @Path("/api/v1/inventory")
@@ -53,5 +54,19 @@ public class InventoryController {
     @Path("/profit")
     public ApiResponse<Profit> profit(@QueryParam("from") LocalDate from, @QueryParam("to") LocalDate to) {
         return ApiResponse.success("Utilidad bruta", service.profit(from, to));
+    }
+
+    /** Utilidad por producto y por lote en un periodo (ventas sin IGV). */
+    @GET
+    @Path("/profit-report")
+    public ApiResponse<ProfitReport> profitReport(@QueryParam("from") LocalDate from, @QueryParam("to") LocalDate to) {
+        return ApiResponse.success("Utilidad", service.profitReport(from, to));
+    }
+
+    /** Inventario por lote (con costo y vencimiento). */
+    @GET
+    @Path("/lots")
+    public ApiResponse<List<LotStockRow>> stockByLot(@QueryParam("all") @DefaultValue("false") boolean all) {
+        return ApiResponse.success("Inventario por lote", service.stockByLot(!all));
     }
 }

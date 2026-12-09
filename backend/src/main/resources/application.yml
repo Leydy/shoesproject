@@ -36,6 +36,13 @@ app:
     events: ${N8N_WEBHOOK_EVENTS:*}
     max-attempts: 3
     timeout-seconds: 10
+  # Consulta de RUC y DNI en el portal público de SUNAT (scraping, sin token).
+  # El DNI se busca como RUC de persona natural (10 + DNI + dígito). enabled=false = solo base local.
+  sunat:
+    enabled: ${SUNAT_LOOKUP_ENABLED:true}
+    ruc-url: https://e-consultaruc.sunat.gob.pe/cl-ti-itmrconsruc/jcrS00Alias
+    timeout-seconds: 15
+    cache-minutes: 60
 
 mp:
   jwt:
@@ -56,9 +63,9 @@ quarkus:
   datasource:
     db-kind: postgresql
     username: ${DB_USERNAME:postgres}
-    password: ${DB_PASSWORD:postgres}
+    password: ${DB_PASSWORD:12345678}
     jdbc:
-      url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:shoesproject}
+      url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5433}/${DB_NAME:shoesproject}
 
   flyway:
     migrate-at-start: true
@@ -74,6 +81,9 @@ quarkus:
 
   http:
     port: 8080
+    limits:
+      # Subida de imágenes de fardos: hasta 12 archivos de 5 MB por envío
+      max-body-size: 64M
     cors:
       ~: true
       origins: "http://localhost:4200"
@@ -91,6 +101,12 @@ quarkus:
       "pe.shoesproject": DEBUG
 
 "%test":
+  app:
+    sunat:
+      # Portal falso que levantan las pruebas (sin salir a internet)
+      ruc-url: http://localhost:18765/consulta
+      timeout-seconds: 3
+      cache-minutes: 0
   quarkus:
     datasource:
       db-kind: h2

@@ -147,9 +147,90 @@ export interface Bale {
   active: boolean;
   /** Control por lotes: cada compra entra como lote y las ventas salen solas del que vence antes. */
   lotControl?: boolean;
+  /** Tipo de afectación IGV (SUNAT Catálogo N.° 07): 10 gravado, 20 exonerado, 30 inafecto… */
+  taxAffectationCode?: string;
+  /** Código de barras (EAN-13, UPC o interno) para comprar y vender escaneando. */
+  barcode?: string | null;
+  /** Ficha de la tienda: marcas, tallas, género, colores y puntos de «Acerca de este fardo» (uno por línea). */
+  brands?: string | null;
+  sizeRange?: string | null;
+  gender?: BaleGender | null;
+  colors?: string | null;
+  highlights?: string | null;
+  /** Solo en la vitrina: el precio más caro del detalle de las listas de precios vigentes (o el base). */
+  storePrice?: number | null;
+  /** Solo en la vitrina: el más barato de esas listas. */
+  minPrice?: number | null;
 }
 
-export type BaleRequest = Omit<Bale, 'id' | 'categoryName'>;
+export type BaleGender = 'HOMBRE' | 'MUJER' | 'NINOS' | 'UNISEX' | 'MIXTO';
+export const BALE_GENDERS: { value: BaleGender; label: string }[] = [
+  { value: 'HOMBRE', label: 'Hombre' },
+  { value: 'MUJER', label: 'Mujer' },
+  { value: 'NINOS', label: 'Niños' },
+  { value: 'UNISEX', label: 'Unisex' },
+  { value: 'MIXTO', label: 'Mixto' },
+];
+
+/** Imagen de la galería de un fardo: URL externa o archivo subido. La primera (position 0) es la principal. */
+export interface BaleImage {
+  id: number;
+  /** Ruta para mostrarla (la URL externa o /api/v1/bales/images/{id}/file). */
+  url: string;
+  source: 'URL' | 'FILE';
+  fileName?: string | null;
+  contentType?: string | null;
+  position: number;
+}
+
+/** Filtros de la lista de fardos del panel (stock = el de la sucursal actual). */
+export interface BaleFilter {
+  q?: string;
+  categoryId?: number | '';
+  grade?: BaleGrade | '';
+  active?: '' | 'true' | 'false';
+  stock?: '' | 'IN' | 'OUT' | 'LOW';
+  tax?: string;
+  lots?: '' | 'true' | 'false';
+}
+
+export type BaleSort = 'name' | 'code' | 'price' | 'stock' | 'category' | 'createdAt';
+
+export interface BaleStats {
+  total: number;
+  active: number;
+  inactive: number;
+  outOfStock: number;
+  lowStock: number;
+  withLots: number;
+  units: number;
+  valueAtPrice: number;
+}
+
+/** Lo encontrado al escanear: el fardo y, si se escaneó un lote, ese lote. */
+export interface ScanResult {
+  bale: Bale;
+  lotId: number | null;
+  lotCode: string | null;
+  matchedBy: 'BARCODE' | 'CODE' | 'LOT';
+}
+
+/** Lote que se puede vender en la tienda (el primero es el que debe salir antes). */
+export interface SaleLot {
+  lotId: number;
+  code: string;
+  receivedDate: string;
+  expiresAt: string | null;
+  daysToExpire: number | null;
+  stock: number;
+  supplierName: string | null;
+  purchaseCode: string | null;
+  price: number;
+  priceSource: 'LOTE' | 'PRODUCTO' | 'BASE';
+  first: boolean;
+}
+
+export type BaleRequest = Omit<Bale, 'id' | 'categoryName' | 'storePrice' | 'minPrice'>;
 
 export interface Customer {
   id: number;
@@ -162,6 +243,33 @@ export interface Customer {
 }
 
 export type CustomerRequest = Omit<Customer, 'id'>;
+
+/** Fila de la lista de clientes con sus ventas y lo que debe. */
+export interface CustomerRow extends Customer {
+  orders: number;
+  totalSold: number;
+  balanceDue: number;
+  lastPurchase?: string;
+}
+
+export interface CustomerFilter {
+  q?: string;
+  type?: '' | 'RUC' | 'DNI';
+  active?: '' | 'true' | 'false';
+  balance?: '' | 'WITH' | 'WITHOUT';
+  orders?: '' | 'WITH' | 'WITHOUT';
+}
+
+export type CustomerSort = 'fullName' | 'documentNumber' | 'createdAt';
+
+export interface CustomerStats {
+  total: number;
+  active: number;
+  inactive: number;
+  withBalance: number;
+  balanceDue: number;
+  buyers: number;
+}
 
 export type OrderStatus = 'PENDIENTE' | 'PAGADO' | 'ENVIADO' | 'ENTREGADO' | 'CANCELADO';
 export const ORDER_STATUSES: OrderStatus[] = ['PENDIENTE', 'PAGADO', 'ENVIADO', 'ENTREGADO', 'CANCELADO'];
@@ -184,6 +292,11 @@ export interface OrderItem {
   listPrice: number;
   unitPrice: number;
   subtotal: number;
+  /** Afectación del IGV de la línea (Catálogo 07) e IGV incluido. */
+  taxAffectationCode?: string;
+  igv?: number;
+  /** De qué lotes salió (en el detalle de la venta). */
+  lots?: { lotId: number; code: string; expiresAt: string | null; quantity: number; returned: boolean }[];
 }
 
 export type SaleDocumentType = "FACTURA" | "BOLETA" | "NOTA_VENTA";
@@ -215,6 +328,32 @@ export interface DocumentSeriesRequest {
   branchId?: number | null;
 }
 
+/** Filtros de «Mis ventas» (GET /orders/page y /orders/stats). */
+export interface OrderFilter {
+  q?: string;
+  status?: '' | OrderStatus;
+  documentType?: '' | SaleDocumentType;
+  condition?: '' | PaymentCondition;
+  channel?: '' | 'TIENDA' | 'WEB';
+  customerId?: number | null;
+  from?: string;
+  to?: string;
+  balance?: '' | 'WITH' | 'WITHOUT';
+}
+
+export type OrderSort = 'issueDate' | 'total' | 'customer' | 'balance' | 'documentCode';
+
+export interface OrderStats {
+  count: number;
+  sold: number;
+  collected: number;
+  receivable: number;
+  withBalance: number;
+  voided: number;
+  voidedTotal: number;
+  pending: number;
+}
+
 export interface Order {
   id: number;
   code: string;
@@ -229,6 +368,9 @@ export interface Order {
   documentCode: string;
   issueDate: string;
   taxable: number;
+  /** Operación exonerada e inafecta (incluidas en taxable). */
+  exempt?: number;
+  unaffected?: number;
   igv: number;
   discount: number;
   total: number;
@@ -242,6 +384,7 @@ export interface Order {
   nextStatuses: OrderStatus[];
   createdAt: string;
   items: OrderItem[];
+  installments?: OrderInstallment[];
 }
 
 // ---- Tienda en línea
@@ -358,13 +501,25 @@ export interface ChatReply {
 export interface OrderRequest {
   customerId: number;
   notes?: string;
-  items: { baleId: number; quantity: number; unitPrice?: number }[];
+  items: { baleId: number; quantity: number; unitPrice?: number; taxAffectationCode?: string; lots?: { lotId: number; quantity: number }[] }[];
   paymentCondition?: PaymentCondition;
   dueDate?: string | null;
   documentType?: SaleDocumentType;
   seriesId?: number | null;
-  /** Cobros al emitir (varios medios); al crédito, cuota inicial. */
-  payments?: { method: PaymentMethod; amount: number; reference?: string }[];
+  /** Cobros al emitir (varios medios); al crédito, pago inicial. {@code paymentMethodId}: forma de pago configurada. */
+  payments?: { method?: PaymentMethod; paymentMethodId?: number; amount: number; reference?: string }[];
+  /** Al crédito: calendario de cuotas del saldo. */
+  installments?: { dueDate: string; amount: number }[];
+}
+
+export interface OrderInstallment {
+  number: number;
+  dueDate: string;
+  amount: number;
+  paid: number;
+  balance: number;
+  status: 'PAGADA' | 'PARCIAL' | 'PENDIENTE' | 'VENCIDA';
+  daysOverdue: number;
 }
 
 // ---- Cobranzas, caja y contabilidad
@@ -395,6 +550,7 @@ export interface ReceiptRequest {
 export interface ReceivableOrder {
   orderId: number;
   orderCode: string;
+  documentCode?: string;
   issueDate: string;
   paymentCondition: PaymentCondition;
   dueDate: string;
@@ -416,6 +572,101 @@ export interface ReceivableCustomer {
   overdue31to60: number;
   overdueOver60: number;
   orders: ReceivableOrder[];
+  pendingInstallments: number;
+  nextDueDate?: string;
+  maxDaysLate: number;
+  overdue: number;
+}
+
+/** Cuota por cobrar del calendario de cobros. */
+export interface ScheduledReceivable {
+  orderId: number;
+  orderCode: string;
+  document: string;
+  customerId: number;
+  customerName: string;
+  customerPhone?: string;
+  /** 0 = pago inicial. */
+  number: number;
+  of: number;
+  dueDate: string;
+  amount: number;
+  balance: number;
+  status: 'PAGADA' | 'VENCIDA' | 'PARCIAL' | 'PENDIENTE';
+  daysOverdue?: number;
+}
+
+export interface CustomerCollectRequest {
+  receiptDate: string;
+  payments: { paymentMethodId: number; amount: number; reference?: string }[];
+  notes?: string;
+}
+
+export interface CustomerCollectResult {
+  customerId: number;
+  customerName: string;
+  collected: number;
+  balance: number;
+  receipts: Receipt[];
+}
+
+export interface CustomerLedgerPart {
+  receiptCode: string;
+  receiptDate: string;
+  method: string;
+  reference?: string;
+  amount: number;
+}
+
+export interface CustomerLedgerDebt {
+  orderId: number;
+  orderCode: string;
+  customerId: number;
+  customerName: string;
+  document: string;
+  issueDate: string;
+  dueDate: string;
+  number: number;
+  of: number;
+  advance: boolean;
+  amount: number;
+  paid: number;
+  balance: number;
+  paidOn?: string;
+  daysLate: number;
+  status: 'PAGADA' | 'VENCIDA' | 'PARCIAL' | 'PENDIENTE';
+  payments: CustomerLedgerPart[];
+}
+
+export interface CustomerLedgerReceipt {
+  id: number;
+  code: string;
+  receiptDate: string;
+  orderId: number;
+  orderCode: string;
+  customerId: number;
+  customerName: string;
+  method: string;
+  reference?: string;
+  amount: number;
+  appliedTo: string;
+  daysLate: number;
+  active: boolean;
+}
+
+export interface CustomerLedger {
+  from?: string;
+  to?: string;
+  openingBalance: number;
+  debts: CustomerLedgerDebt[];
+  receipts: CustomerLedgerReceipt[];
+  totalDebts: number;
+  totalReceipts: number;
+  closingBalance: number;
+  systemBalance: number;
+  balanced: boolean;
+  overdue: number;
+  maxDaysLate: number;
 }
 
 export interface Receivables {
@@ -649,6 +900,39 @@ export interface Supplier {
 
 export type SupplierRequest = Omit<Supplier, 'id' | 'balanceDue' | 'purchases'>;
 
+/** Filtros de la lista paginada de proveedores. */
+export interface SupplierFilter {
+  q?: string;
+  type?: '' | 'RUC' | 'DNI';
+  active?: '' | 'true' | 'false';
+  condition?: '' | 'CONTADO' | 'CREDITO';
+  minCreditDays?: number | null;
+  maxCreditDays?: number | null;
+  balance?: '' | 'WITH' | 'WITHOUT';
+  purchases?: '' | 'WITH' | 'WITHOUT';
+}
+
+export type SupplierSort = 'name' | 'documentNumber' | 'creditDays' | 'createdAt';
+
+export interface SupplierStats {
+  total: number;
+  active: number;
+  inactive: number;
+  withBalance: number;
+  balanceDue: number;
+}
+
+/** Resultado de verificar un RUC/DNI en el backend. */
+export interface DocumentCheck {
+  documentNumber: string;
+  type: 'RUC' | 'DNI' | null;
+  valid: boolean;
+  message: string;
+  exists: boolean;
+  supplierId?: number;
+  supplierName?: string;
+}
+
 export interface PurchaseItem {
   baleId: number;
   baleCode: string;
@@ -658,6 +942,59 @@ export interface PurchaseItem {
   subtotal: number;
   lotCode?: string;
   expiresAt?: string;
+  /** Lotes en que entró la línea. */
+  lots?: PurchaseLot[];
+  taxAffectationCode?: string;
+  igv?: number;
+}
+
+/** Totales del comprobante según SUNAT. */
+export interface TaxSummary {
+  taxed: number;
+  exempt: number;
+  unaffected: number;
+  export: number;
+  igv: number;
+}
+
+export type IgvType = 'GRAVADO' | 'EXONERADO' | 'INAFECTO' | 'EXPORTACION';
+
+/** Tipo de afectación del IGV (SUNAT Catálogo N.° 07). */
+export interface TaxAffectation {
+  code: string;
+  description: string;
+  igvType: IgvType;
+  tributeCode: string;
+  tributeName: string;
+  rate: number;
+  onerous: boolean;
+  sortOrder: number;
+  active: boolean;
+  /** Fardos de la empresa que la usan. */
+  products: number;
+}
+
+export type TaxAffectationRequest = Omit<TaxAffectation, 'products'>;
+
+/** Forma de pago configurada por la empresa (mantenimiento). kind = tipo base para caja y contabilidad. */
+export interface PaymentMethodConfig {
+  id: number;
+  name: string;
+  kind: PaymentMethod;
+  requiresReference: boolean;
+  sortOrder: number;
+  active: boolean;
+  /** Pagos registrados con esta forma. */
+  uses: number;
+}
+
+export type PaymentMethodRequest = Omit<PaymentMethodConfig, 'id' | 'uses'>;
+
+export interface ReferenceCheck {
+  reference: string;
+  exists: boolean;
+  usedIn?: string;
+  message?: string;
 }
 
 export type LotStatus = 'VENCIDO' | 'POR_VENCER' | 'VIGENTE' | 'AGOTADO';
@@ -705,6 +1042,8 @@ export interface SupplierPayment {
   notes?: string;
   active: boolean;
   createdAt: string;
+  paymentMethodId?: number;
+  paymentMethodName?: string;
 }
 
 export interface Purchase {
@@ -733,6 +1072,8 @@ export interface Purchase {
   payments: SupplierPayment[];
   /** Calendario de cuotas (solo crédito). */
   installments: Installment[];
+  /** Solo en el detalle. */
+  taxSummary?: TaxSummary;
 }
 
 export type InstallmentStatus = 'PAGADA' | 'PARCIAL' | 'PENDIENTE' | 'VENCIDA';
@@ -774,14 +1115,21 @@ export interface PurchaseRequest {
   paymentMethod?: PaymentMethod | null;
   paymentReference?: string;
   notes?: string;
-  items: { baleId: number; quantity: number; unitCost: number; lotCode?: string; expiresAt?: string | null }[];
+  items: {
+    baleId: number; quantity: number; unitCost: number; lotCode?: string; expiresAt?: string | null; taxAffectationCode?: string;
+    lots?: { code?: string; quantity: number; expiresAt?: string | null }[];
+  }[];
   installments?: { dueDate: string; amount: number }[];
+  /** Contado: pagos que suman el total. Crédito: adelanto opcional. */
+  payments?: { paymentMethodId: number; amount: number; reference?: string }[];
 }
 
 export interface PaymentRequest {
   paymentDate: string;
   amount: number;
-  method: PaymentMethod;
+  /** Mejor enviar paymentMethodId (forma de pago configurada). */
+  method?: PaymentMethod;
+  paymentMethodId?: number;
   reference?: string;
   notes?: string;
 }
@@ -797,6 +1145,91 @@ export interface PayableSupplier {
   overdue31to60: number;
   overdueOver60: number;
   purchases: Purchase[];
+  pendingInstallments: number;
+  nextDueDate?: string;
+  maxDaysLate: number;
+  overdue: number;
+}
+
+export interface SupplierPayLine {
+  paymentMethodId: number;
+  amount: number;
+  reference?: string;
+}
+
+export interface SupplierPayRequest {
+  paymentDate: string;
+  payments: SupplierPayLine[];
+  notes?: string;
+}
+
+export interface SupplierPayResult {
+  supplierId: number;
+  supplierName: string;
+  paid: number;
+  balance: number;
+  payments: SupplierPayment[];
+}
+
+export interface LedgerDebt {
+  purchaseId: number;
+  purchaseCode: string;
+  supplierId: number;
+  supplierName: string;
+  document: string;
+  issueDate: string;
+  dueDate: string;
+  number: number;
+  of: number;
+  advance: boolean;
+  amount: number;
+  paid: number;
+  balance: number;
+  paidOn?: string;
+  daysLate: number;
+  status: 'PAGADA' | 'VENCIDA' | 'PARCIAL' | 'PENDIENTE';
+  /** Con qué se pagó: parte de cada pago aplicada a esta cuota. */
+  payments: LedgerDebtPayment[];
+}
+
+export interface LedgerDebtPayment {
+  paymentCode: string;
+  paymentDate: string;
+  method: string;
+  reference?: string;
+  amount: number;
+}
+
+export interface LedgerPayment {
+  id: number;
+  code: string;
+  paymentDate: string;
+  purchaseId: number;
+  purchaseCode: string;
+  supplierId: number;
+  supplierName: string;
+  method: string;
+  reference?: string;
+  amount: number;
+  appliedTo: string;
+  daysLate: number;
+  active: boolean;
+}
+
+/** Estado de cuenta en dos columnas: deudas y pagos, que deben cuadrar con el saldo por pagar. */
+export interface PayablesLedger {
+  from?: string;
+  to?: string;
+  openingBalance: number;
+  debts: LedgerDebt[];
+  payments: LedgerPayment[];
+  totalDebts: number;
+  totalPayments: number;
+  closingBalance: number;
+  systemBalance: number;
+  balanced: boolean;
+  overdue: number;
+  maxDaysLate: number;
 }
 
 export interface Payables {
@@ -826,6 +1259,8 @@ export interface KardexLine {
   balanceUnitCost: number;
   balanceTotal: number;
   createdBy?: string;
+  /** Lotes del movimiento: "L-000001 ×2 · L-000002 ×1". */
+  lots?: string | null;
 }
 
 export interface Kardex {
@@ -883,6 +1318,27 @@ export interface Profit {
   marginPercent: number;
   salesWithoutCost: number;
   byBale: { baleId: number; code: string; name: string; quantity: number; sales: number; cost: number; profit: number }[];
+}
+
+// ---- Utilidad e inventario por producto y por lote
+export interface ProductProfitRow {
+  baleId: number; code: string; name: string; categoryName: string | null; lotControl: boolean;
+  quantity: number; sales: number; cost: number; profit: number; marginPercent: number; salesWithoutCost: number; orders: number;
+}
+export interface LotProfitRow {
+  lotId: number; lotCode: string; baleId: number; baleCode: string; baleName: string; supplierName: string | null;
+  purchaseCode: string | null; expiresAt: string | null; quantity: number; unitCost: number | null; sales: number;
+  cost: number | null; profit: number | null; marginPercent: number | null; costFromKardex: boolean;
+}
+export interface ProfitReport {
+  from: string; to: string; orders: number; sales: number; cost: number; profit: number; marginPercent: number;
+  salesWithoutCost: number; byProduct: ProductProfitRow[]; byLot: LotProfitRow[];
+}
+export interface LotStockRow {
+  lotId: number; lotCode: string; baleId: number; baleCode: string; baleName: string; supplierName: string | null;
+  purchaseCode: string | null; receivedDate: string; expiresAt: string | null; daysToExpire: number | null;
+  status: 'VIGENTE' | 'POR_VENCER' | 'VENCIDO' | 'AGOTADO'; initialQty: number; sold: number; stock: number;
+  unitCost: number | null; value: number | null; costFromKardex: boolean;
 }
 
 // ---- Plataforma (superadmin) y mi empresa
@@ -959,6 +1415,15 @@ export interface CompanyUpdateRequest {
   expiresAt: string;
 }
 
+/** Filtros de la lista de empresas (superadmin). */
+export interface CompanyFilter {
+  q?: string;
+  planId?: number | '';
+  health?: '' | 'OPERATIVA' | 'AL_DIA' | 'POR_VENCER' | 'NO_OPERATIVA' | 'VENCIDA' | 'SUSPENDIDA';
+}
+
+export type CompanySort = 'tradeName' | 'expiresAt' | 'monthlyPrice' | 'createdAt';
+
 export interface PlatformSummary {
   companies: number;
   operational: number;
@@ -1032,4 +1497,246 @@ export interface StockTransferRequest {
   toBranchId: number;
   notes?: string;
   items: { baleId: number; quantity: number }[];
+}
+
+/** Lote de una línea de compra. */
+export interface PurchaseLot {
+  id: number;
+  code: string;
+  quantity: number;
+  expiresAt?: string | null;
+}
+
+/** Filtros de la lista paginada de compras ('' o null = sin filtro). */
+export interface PurchaseFilter {
+  q: string;
+  supplierId: number | null;
+  status: '' | PurchaseStatus;
+  condition: '' | PaymentCondition;
+  documentType: '' | DocumentType;
+  from: string;
+  to: string;
+  /** OVERDUE vencidas · SOON vencen en 7 días · LATER vencen después. */
+  due: '' | 'OVERDUE' | 'SOON' | 'LATER';
+  minTotal: number | null;
+  maxTotal: number | null;
+  balance: '' | 'WITH' | 'WITHOUT';
+  baleId: number | null;
+  paymentMethodId: number | null;
+  lot: string;
+}
+
+export type PurchaseSort = 'issueDate' | 'code' | 'supplier' | 'total' | 'balance' | 'dueDate';
+
+export interface PurchasePage extends Page<Purchase> {
+  /** Suma de lo filtrado (sin anuladas). */
+  sumTotal: number;
+  sumBalance: number;
+}
+
+export interface PurchaseStats {
+  monthCount: number;
+  monthTotal: number;
+  openCount: number;
+  openBalance: number;
+  overdueCount: number;
+  overdueBalance: number;
+  soonCount: number;
+  soonBalance: number;
+}
+
+/** Datos de un RUC o DNI traídos de SUNAT. */
+export interface PersonData {
+  documentNumber: string;
+  type: 'RUC' | 'DNI';
+  name: string;
+  address?: string;
+  status?: string;
+  condition?: string;
+  source: string;
+  commercialName?: string;
+  taxpayerType?: string;
+}
+
+/** Búsqueda por RUC/DNI: LOCAL (ya registrado), SUNAT (traído y registrado) o NONE (usar el formulario). */
+export interface LookupResult<T> {
+  documentNumber: string;
+  found: boolean;
+  created: boolean;
+  source: 'LOCAL' | 'SUNAT' | 'NONE';
+  /** Falso si no se pudo consultar SUNAT (sin internet, captcha). */
+  online: boolean;
+  entity?: T;
+  data?: PersonData;
+  message?: string;
+  warning?: string;
+}
+
+// ---- Listas de precios (vigencia por fechas, precio por producto y por lote)
+export type PriceListStatus = 'VIGENTE' | 'PROGRAMADA' | 'VENCIDA' | 'INACTIVA';
+
+export interface PriceList {
+  id: number;
+  code: string;
+  name: string;
+  startDate: string;
+  endDate: string | null;
+  notes: string | null;
+  active: boolean;
+  status: PriceListStatus;
+  products: number;
+  lots: number;
+  overlapsWith: string[];
+}
+
+export interface PriceListRequest {
+  name: string;
+  startDate: string;
+  endDate?: string | null;
+  notes?: string | null;
+  active?: boolean;
+  copyFromId?: number | null;
+}
+
+export interface PriceGridLot {
+  lotId: number;
+  code: string;
+  purchaseId: number | null;
+  purchaseCode: string | null;
+  supplierName: string | null;
+  receivedDate: string;
+  expiresAt: string | null;
+  unitCost: number | null;
+  unitCostWithIgv: number | null;
+  initialQty: number;
+  stock: number;
+  price: number | null;
+}
+
+export interface PriceGridRow {
+  baleId: number;
+  baleCode: string;
+  baleName: string;
+  categoryName: string | null;
+  grade: string | null;
+  taxAffectationCode: string;
+  lotControl: boolean;
+  basePrice: number;
+  stock: number;
+  lastCost: number | null;
+  lastCostWithIgv: number | null;
+  lastPurchaseDate: string | null;
+  lastPurchaseCode: string | null;
+  lastSupplier: string | null;
+  avgCost: number | null;
+  purchasedQty: number;
+  price: number | null;
+  lots: PriceGridLot[];
+}
+
+export interface PriceGrid {
+  list: PriceList;
+  rows: PriceGridRow[];
+}
+
+/** Precio que rige hoy para un producto (y lote): lista de precios vigente o precio base. */
+/** Un precio asignado al producto: de una lista vigente (producto o lote) o el base. */
+export interface PriceOption {
+  price: number;
+  source: 'LOTE' | 'PRODUCTO' | 'BASE';
+  priceListId: number | null;
+  priceListCode: string | null;
+  priceListName: string | null;
+  lotId: number | null;
+  lotCode: string | null;
+}
+
+export interface EffectivePrice {
+  baleId: number;
+  lotId: number | null;
+  date: string;
+  price: number;
+  source: 'LOTE' | 'PRODUCTO' | 'BASE';
+  priceListId: number | null;
+  priceListCode: string | null;
+  priceListName: string | null;
+}
+
+export interface CellPrice {
+  baleId: number;
+  lotId: number | null;
+  price: number | null;
+}
+
+export interface SavePricesResult {
+  saved: number;
+  removed: number;
+  grid: PriceGrid;
+}
+
+// ---------------------------------------------------------------- ajustes de inventario
+export type AdjustmentDirection = 'E' | 'S';
+
+export interface AdjustmentReason {
+  code: string;
+  direction: AdjustmentDirection;
+  label: string;
+}
+
+export interface AdjustmentItem {
+  baleId: number;
+  baleCode: string;
+  baleName: string;
+  quantity: number;
+  unitCost: number;
+  total: number;
+  lots: string | null;
+}
+
+export interface InventoryAdjustment {
+  id: number;
+  code: string;
+  direction: AdjustmentDirection;
+  reason: string;
+  reasonLabel: string;
+  adjustmentDate: string;
+  notes: string | null;
+  branchId: number;
+  branchName: string;
+  totalUnits: number;
+  totalCost: number;
+  createdBy: string | null;
+  createdAt: string;
+  items: AdjustmentItem[];
+}
+
+export interface AdjustmentStats {
+  count: number;
+  ins: number;
+  outs: number;
+  unitsIn: number;
+  unitsOut: number;
+  costIn: number;
+  costOut: number;
+}
+
+export interface AdjustmentFilter {
+  q?: string;
+  direction?: AdjustmentDirection | '';
+  reason?: string;
+  from?: string;
+  to?: string;
+}
+
+export interface InventoryAdjustmentRequest {
+  direction: AdjustmentDirection;
+  reason: string;
+  notes?: string;
+  items: {
+    baleId: number;
+    quantity: number;
+    unitCost?: number | null;
+    lots?: { code: string; quantity: number; expiresAt: string | null }[];
+    picks?: { lotId: number; quantity: number }[];
+  }[];
 }

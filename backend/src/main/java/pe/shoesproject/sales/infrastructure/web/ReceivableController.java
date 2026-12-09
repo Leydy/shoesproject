@@ -7,9 +7,7 @@ import jakarta.ws.rs.*;
 import jakarta.ws.rs.core.MediaType;
 import org.eclipse.microprofile.openapi.annotations.tags.Tag;
 import pe.shoesproject.sales.application.dto.OrderResponseDto;
-import pe.shoesproject.sales.application.dto.ReceivableDtos.ReceiptRequest;
-import pe.shoesproject.sales.application.dto.ReceivableDtos.ReceiptResponse;
-import pe.shoesproject.sales.application.dto.ReceivableDtos.Receivables;
+import pe.shoesproject.sales.application.dto.ReceivableDtos.*;
 import pe.shoesproject.sales.domain.services.ReceivableService;
 import pe.shoesproject.security.domain.entities.Roles;
 import pe.shoesproject.shared.response.ApiResponse;
@@ -55,5 +53,27 @@ public class ReceivableController {
     @GET
     public ApiResponse<Receivables> receivables() {
         return ApiResponse.success("Cuentas por cobrar", service.receivables());
+    }
+
+    /** Cuotas por cobrar de todos los clientes (calendario de cobros). */
+    @GET
+    @Path("/schedule")
+    public ApiResponse<List<ScheduledReceivable>> schedule() {
+        return ApiResponse.success("Cuotas por cobrar", service.schedule());
+    }
+
+    /** Estado de cuenta de un cliente (o de todos) en un periodo. */
+    @GET
+    @Path("/ledger")
+    public ApiResponse<CustomerLedger> ledger(@QueryParam("customerId") Long customerId, @QueryParam("from") LocalDate from,
+                                              @QueryParam("to") LocalDate to) {
+        return ApiResponse.success("Estado de cuenta", service.ledger(customerId, from, to));
+    }
+
+    /** Cobro a un cliente con varias formas de pago, aplicado a sus cuotas de la que vence antes a la última. */
+    @POST
+    @Path("/customers/{id}/receipts")
+    public ApiResponse<CustomerCollectResult> collectCustomer(@PathParam("id") Long id, @Valid CustomerCollectRequest dto) {
+        return ApiResponse.success("Cobro registrado", service.collectCustomer(id, dto));
     }
 }

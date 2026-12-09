@@ -17,14 +17,14 @@ import { StoreLinkPipe } from './store-link.pipe';
 
       <div class="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <a [href]="shop.whatsappLink('Hola, quiero información sobre sus fardos')" target="_blank" rel="noopener"
-           class="card p-4 transition hover:shadow-md">
+           class="mk-box p-4 transition hover:shadow-md">
           <p class="text-2xl">💬</p><p class="font-semibold">WhatsApp</p><p class="text-sm text-slate-500">{{ shop.info()?.phone }}</p>
         </a>
-        <a [href]="'mailto:' + shop.info()?.email" class="card p-4 transition hover:shadow-md">
+        <a [href]="'mailto:' + shop.info()?.email" class="mk-box p-4 transition hover:shadow-md">
           <p class="text-2xl">✉️</p><p class="font-semibold">Correo</p><p class="text-sm text-slate-500">{{ shop.info()?.email }}</p>
         </a>
-        <div class="card p-4"><p class="text-2xl">📍</p><p class="font-semibold">Tienda</p><p class="text-sm text-slate-500">{{ shop.info()?.address }}</p></div>
-        <div class="card p-4"><p class="text-2xl">🕘</p><p class="font-semibold">Horario</p><p class="text-sm text-slate-500">{{ shop.info()?.hours }}</p></div>
+        <div class="mk-box p-4"><p class="text-2xl">📍</p><p class="font-semibold">Tienda</p><p class="text-sm text-slate-500">{{ shop.info()?.address }}</p></div>
+        <div class="mk-box p-4"><p class="text-2xl">🕘</p><p class="font-semibold">Horario</p><p class="text-sm text-slate-500">{{ shop.info()?.hours }}</p></div>
       </div>
 
       <div class="mt-10 grid gap-8 lg:grid-cols-2">
@@ -32,7 +32,7 @@ import { StoreLinkPipe } from './store-link.pipe';
           <h2 class="mb-4 text-xl font-bold">Preguntas frecuentes</h2>
           <div class="space-y-2">
             @for (f of faqs(); track f.q; let i = $index) {
-              <div class="card overflow-hidden">
+              <div class="mk-box overflow-hidden">
                 <button class="flex w-full items-center justify-between p-4 text-left font-semibold" (click)="openFaq.set(openFaq() === i ? -1 : i)">
                   {{ f.q }} <span class="text-slate-400">{{ openFaq() === i ? '−' : '+' }}</span>
                 </button>
@@ -45,7 +45,7 @@ import { StoreLinkPipe } from './store-link.pipe';
         <section>
           <h2 class="mb-4 text-xl font-bold">Envíanos tu consulta</h2>
           @if (sent(); as q) {
-            <div class="card p-6 text-center">
+            <div class="mk-box p-6 text-center">
               <p class="text-4xl">✅</p>
               <p class="mt-2 font-bold">¡Consulta enviada!</p>
               <p class="text-sm text-slate-600">Tu código es <b class="font-mono">{{ q.code }}</b>. Verás la respuesta en
@@ -53,7 +53,7 @@ import { StoreLinkPipe } from './store-link.pipe';
               <button class="btn-ghost mt-4" (click)="sent.set(null)">Enviar otra consulta</button>
             </div>
           } @else {
-            <form class="card grid gap-3 p-5" [formGroup]="form" (ngSubmit)="send()">
+            <form class="mk-box grid gap-3 p-5" [formGroup]="form" (ngSubmit)="send()">
               <div class="grid gap-3 sm:grid-cols-2">
                 <input class="input" placeholder="Nombre *" formControlName="name" autocomplete="name" />
                 <input class="input" placeholder="Celular" formControlName="phone" autocomplete="tel" />

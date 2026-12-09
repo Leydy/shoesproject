@@ -31,7 +31,7 @@ class PurchaseInstallmentsTest {
                 .body("{\"baleId\":2,\"unitCost\":100}").post("/api/v1/inventory/opening");
 
         int supplierId = given().auth().oauth2(token).contentType(ContentType.JSON)
-                .body("{\"documentNumber\":\"20111222333\",\"name\":\"Proveedor Cuotas SAC\",\"creditDays\":30}")
+                .body("{\"documentNumber\":\"20111222330\",\"name\":\"Proveedor Cuotas SAC\",\"creditDays\":30}")
                 .post("/api/v1/suppliers")
                 .then().statusCode(201).extract().path("data.id");
 

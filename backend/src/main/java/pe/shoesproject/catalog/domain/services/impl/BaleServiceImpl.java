@@ -1,5 +1,9 @@
 package pe.shoesproject.catalog.domain.services.impl;
 
+import java.util.List;
+import java.util.Optional;
+import pe.shoesproject.catalog.domain.services.BaleService.ScanResult;
+
 import io.quarkus.hibernate.orm.panache.PanacheQuery;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -28,6 +32,9 @@ public class BaleServiceImpl implements BaleService {
     pe.shoesproject.platform.domain.services.BranchContext branchContext;
 
     @Inject
+    pe.shoesproject.catalog.domain.services.TaxAffectationService taxAffectations;
+
+    @Inject
     BaleRepository baleRepository;
 
     @Inject
@@ -38,6 +45,9 @@ public class BaleServiceImpl implements BaleService {
 
     @Inject
     CatalogMapper mapper;
+
+    @Inject
+    pe.shoesproject.catalog.domain.services.BaleImageService images;
 
     @Override
     public PageResponse<BaleResponseDto> search(String q, Long categoryId, BaleGrade grade, boolean onlyActive, int page, int size) {
@@ -60,6 +70,7 @@ public class BaleServiceImpl implements BaleService {
         apply(dto, bale);
         bale.setStock(0);
         baleRepository.persistAndFlush(bale);
+        images.afterSave(bale); // la imageUrl enviada pasa a ser la primera imagen de la galería
         // El stock inicial queda en la sucursal en la que se trabaja
         stock.set(bale, branchContext.id(), dto.stock());
         return mapper.toDto(bale);
@@ -82,6 +93,7 @@ public class BaleServiceImpl implements BaleService {
             stock.startLots(bale); // lo que ya había queda en el lote «SIN-LOTE»
         }
         stock.set(bale, branchContext.id(), dto.stock());
+        images.afterSave(bale); // con galería, la principal manda sobre la imageUrl enviada
         return mapper.toDto(bale);
     }
 
@@ -99,8 +111,47 @@ public class BaleServiceImpl implements BaleService {
         Category category = categoryRepository.findByIdOptional(dto.categoryId())
                 .orElseThrow(() -> new NotFoundException("Categoría no encontrada: " + dto.categoryId()));
         mapper.updateBale(dto, bale);
+        if (dto.taxAffectationCode() != null) {
+            bale.setTaxAffectationCode(taxAffectations.require(dto.taxAffectationCode()).getCode());
+        }
         bale.setCode(dto.code().trim().toUpperCase());
         bale.setCategory(category);
+        String barcode = dto.barcode() == null || dto.barcode().isBlank() ? null : dto.barcode().trim().toUpperCase();
+        if (barcode != null && baleRepository.count("upper(barcode) = ?1 and id <> ?2", barcode,
+                bale.getId() == null ? -1L : bale.getId()) > 0) {
+            throw new BusinessException("El código de barras " + barcode + " ya lo tiene otro fardo");
+        }
+        bale.setBarcode(barcode);
+    }
+
+    /**
+     * Busca lo escaneado: primero el código de barras, luego el código del fardo y por último el código de un
+     * lote (así también se puede escanear la etiqueta del lote).
+     */
+    @Override
+    @Transactional
+    public ScanResult scan(String raw) {
+        String code = raw == null ? "" : raw.trim().toUpperCase();
+        if (code.isEmpty()) {
+            throw new BusinessException("Escanea o escribe un código");
+        }
+        Optional<Bale> bale = baleRepository.find("upper(barcode) = ?1", code).firstResultOptional();
+        if (bale.isPresent()) {
+            return new ScanResult(mapper.toDto(bale.get()), null, null, "BARCODE");
+        }
+        bale = baleRepository.find("upper(code) = ?1", code).firstResultOptional();
+        if (bale.isPresent()) {
+            return new ScanResult(mapper.toDto(bale.get()), null, null, "CODE");
+        }
+        List<pe.shoesproject.inventory.domain.entities.Lot> lots = baleRepository.getEntityManager().createQuery(
+                        "from Lot l join fetch l.bale where upper(l.code) = ?1 and l.active = true order by l.id desc",
+                        pe.shoesproject.inventory.domain.entities.Lot.class)
+                .setParameter(1, code).getResultList();
+        if (!lots.isEmpty()) {
+            var lot = lots.get(0);
+            return new ScanResult(mapper.toDto(lot.getBale()), lot.getId(), lot.getCode(), "LOT");
+        }
+        throw new NotFoundException("No hay ningún fardo con el código " + code);
     }
 
     private Bale get(Long id) {

@@ -32,6 +32,20 @@ export class ShopService {
   readonly toast = signal<string | null>(null);
   private toastTimer?: ReturnType<typeof setTimeout>;
 
+  // ---- fotos de cada fardo (fardo → URLs en orden; la primera es la principal)
+  readonly gallery = signal<Record<number, string[]>>({});
+
+  /** Fardos para la vitrina: el precio que se muestra y se cobra es el más caro de las listas de precios vigentes. */
+  forStore(list: Bale[]): Bale[] {
+    return list.map((b) => (b.storePrice != null ? { ...b, price: b.storePrice } : b));
+  }
+
+  /** Fotos del fardo: las de la galería o, si no tiene, su imagen principal. */
+  photos(bale: Pick<Bale, 'id' | 'imageUrl'>): string[] {
+    const list = this.gallery()[bale.id];
+    return list?.length ? list : bale.imageUrl ? [bale.imageUrl] : [];
+  }
+
   // ---- favoritos
   private readonly _favorites = signal<number[]>([]);
   readonly favorites = this._favorites.asReadonly();
@@ -60,7 +74,9 @@ export class ShopService {
     this.info.set(null);
     this.notFound.set(false);
     this.slug.set(slug);
+    this.gallery.set({});
     this.api.storeInfo().subscribe({ next: (i) => this.info.set(i), error: () => this.notFound.set(true) });
+    this.api.baleGallery().subscribe({ next: (g) => this.gallery.set(g), error: () => undefined });
   }
 
   leave() {

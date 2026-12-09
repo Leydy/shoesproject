@@ -31,7 +31,7 @@ const STATUS_TEXT: Record<string, string> = {
       <h1 class="text-3xl font-extrabold">📦 Seguimiento</h1>
       <p class="mt-1 text-slate-500">Consulta el estado de tu pedido (PED-), reserva (RES-) o consulta (CON-).</p>
 
-      <form class="card mt-6 grid gap-3 p-5 sm:grid-cols-[1fr_1fr_auto]" (ngSubmit)="search()">
+      <form class="mk-box mt-6 grid gap-3 p-5 sm:grid-cols-[1fr_1fr_auto]" (ngSubmit)="search()">
         <div>
           <label class="label" for="code">Código</label>
           <input id="code" class="input font-mono uppercase" name="code" [(ngModel)]="codeValue" placeholder="PED-000001" />
@@ -48,7 +48,7 @@ const STATUS_TEXT: Record<string, string> = {
       }
 
       @if (result(); as r) {
-        <div class="card mt-6 p-6">
+        <div class="mk-box mt-6 p-6">
           <div class="flex flex-wrap items-start justify-between gap-2">
             <div>
               <p class="text-xs font-semibold uppercase text-slate-500">{{ r.type }}</p>

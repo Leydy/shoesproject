@@ -52,7 +52,7 @@ const START_SUGGESTIONS = ['¿Qué categorías tienen?', 'Fardos más baratos', 
                       <div class="flex items-center gap-2 rounded-lg border border-slate-100 p-2">
                         <a [routerLink]="['/fardo', b.id] | store" (click)="open.set(false)" class="min-w-0 flex-1">
                           <p class="truncate font-semibold hover:text-brand-700">{{ b.name }}</p>
-                          <p class="text-xs text-slate-500">{{ b.grade }} · {{ b.price | currency: 'PEN' : 'S/' : '1.0-0' }} · {{ b.stock }} disp.</p>
+                          <p class="text-xs text-slate-500">{{ b.grade }} · {{ (b.storePrice ?? b.price) | currency: 'PEN' : 'S/' : '1.0-0' }} · {{ b.stock }} disp.</p>
                         </a>
                         <button class="btn-primary px-2 py-1 text-xs" (click)="shop.add(b)" title="Agregar al carrito">🛒</button>
                       </div>

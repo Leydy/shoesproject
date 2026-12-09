@@ -19,5 +19,22 @@ public record BaleResponseDto(
         Integer stock,
         String imageUrl,
         Boolean active,
-        Boolean lotControl) {
+        Boolean lotControl,
+        String taxAffectationCode,
+        String barcode,
+        String brands,
+        String sizeRange,
+        String gender,
+        String colors,
+        String highlights,
+        /** Precio de la tienda: el más caro de los asignados hoy (listas vigentes o el base). Solo en la vitrina. */
+        java.math.BigDecimal storePrice,
+        /** Precio más bajo asignado hoy (para mostrar «desde»); solo en la vitrina. */
+        java.math.BigDecimal minPrice) {
+
+    public BaleResponseDto withStorePrices(java.math.BigDecimal max, java.math.BigDecimal min) {
+        return new BaleResponseDto(id, code, name, description, categoryId, categoryName, grade, origin, weightKg, pairsApprox,
+                price, stock, imageUrl, active, lotControl, taxAffectationCode, barcode, brands, sizeRange, gender, colors,
+                highlights, max, min);
+    }
 }

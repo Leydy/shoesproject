@@ -125,10 +125,15 @@ public class AccountingService {
 
     /** Venta (precio con IGV): 12 al debe / 40111 y 70 al haber. */
     public void postSale(String orderCode, LocalDate date, String customer, BigDecimal total) {
-        BigDecimal base = baseFromGross(total);
+        postSale(orderCode, date, customer, total, total.subtract(baseFromGross(total)));
+    }
+
+    /** Venta con el IGV ya calculado por línea (exonerado / inafecto no llevan IGV). */
+    public void postSale(String orderCode, LocalDate date, String customer, BigDecimal total, BigDecimal igv) {
+        BigDecimal base = total.subtract(igv);
         post(date, EntryOrigin.VENTA, orderCode, "Venta " + orderCode + " a " + customer, List.of(
                 Line.debit(RECEIVABLE, total),
-                Line.credit(IGV, total.subtract(base)),
+                Line.credit(IGV, igv),
                 Line.credit(SALES, base)));
     }
 

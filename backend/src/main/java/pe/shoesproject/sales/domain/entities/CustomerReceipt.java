@@ -46,6 +46,11 @@ public class CustomerReceipt extends AuditableEntity implements pe.shoesproject.
     @Column(nullable = false, length = 20)
     private PaymentMethod method;
 
+    /** Forma de pago configurada (Yape, Transferencia BCP…); {@code method} es su tipo base. */
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "payment_method_id")
+    private pe.shoesproject.payments.domain.entities.PaymentMethodConfig paymentMethod;
+
     @Column(length = 60)
     private String reference;
 

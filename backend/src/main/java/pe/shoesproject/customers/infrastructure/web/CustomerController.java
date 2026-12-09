@@ -24,12 +24,52 @@ public class CustomerController {
     @Inject
     CustomerService service;
 
+    @Inject
+    pe.shoesproject.customers.domain.services.CustomerListService list;
+
+    @Inject
+    pe.shoesproject.shared.lookup.DocumentLookupService lookup;
+
+    /** Busca un cliente por DNI/RUC: en la base local y, si no está, en SUNAT (y lo registra). */
+    @POST
+    @Path("/lookup/{document}")
+    @Consumes(MediaType.WILDCARD)
+    public ApiResponse<pe.shoesproject.shared.lookup.LookupResult<CustomerResponseDto>> lookup(@PathParam("document") String document) {
+        var r = lookup.customer(document);
+        return ApiResponse.success(r.message(), r);
+    }
+
     @GET
     public ApiResponse<PageResponse<CustomerResponseDto>> search(
             @QueryParam("q") String q,
             @QueryParam("page") @DefaultValue("0") int page,
             @QueryParam("size") @DefaultValue("20") int size) {
         return ApiResponse.success("Clientes", service.search(q, page, Math.min(size, 100)));
+    }
+
+    /** Lista paginada con filtros: q, type (RUC|DNI), active, balance y orders (WITH|WITHOUT); sort (fullName|documentNumber|createdAt). */
+    @GET
+    @Path("/page")
+    public ApiResponse<PageResponse<pe.shoesproject.customers.domain.services.CustomerListService.CustomerRow>> page(
+            @QueryParam("q") String q, @QueryParam("type") String type, @QueryParam("active") Boolean active,
+            @QueryParam("balance") String balance, @QueryParam("orders") String orders,
+            @QueryParam("page") @DefaultValue("0") int page, @QueryParam("size") @DefaultValue("10") int size,
+            @QueryParam("sort") @DefaultValue("fullName") String sort, @QueryParam("dir") @DefaultValue("asc") String dir) {
+        var f = new pe.shoesproject.customers.domain.services.CustomerListService.CustomerFilter(q, type, active, balance, orders);
+        return ApiResponse.success("Clientes", list.page(f, page, size, sort, dir));
+    }
+
+    @GET
+    @Path("/stats")
+    public ApiResponse<pe.shoesproject.customers.domain.services.CustomerListService.CustomerStats> stats() {
+        return ApiResponse.success("Indicadores de clientes", list.stats());
+    }
+
+    @DELETE
+    @Path("/{id}")
+    public ApiResponse<Void> delete(@PathParam("id") Long id) {
+        list.delete(id);
+        return ApiResponse.success("Cliente eliminado", null);
     }
 
     @GET

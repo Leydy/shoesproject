@@ -24,7 +24,7 @@ public class BaleRepository implements PanacheRepository<Bale> {
         List<String> where = new ArrayList<>();
         Parameters params = new Parameters();
         if (q != null && !q.isBlank()) {
-            where.add("(upper(name) like :q or upper(code) like :q)");
+            where.add("(upper(name) like :q or upper(code) like :q or upper(barcode) like :q)");
             params.and("q", "%" + q.trim().toUpperCase() + "%");
         }
         if (categoryId != null) {

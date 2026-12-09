@@ -40,4 +40,12 @@ public class OrderItem {
 
     @Column(nullable = false, precision = 12, scale = 2)
     private BigDecimal subtotal;
+
+    /** Tipo de afectación del IGV (SUNAT Catálogo N.° 07) de esta línea; por defecto la del fardo. */
+    @Column(name = "tax_affectation_code", nullable = false, length = 2)
+    private String taxAffectationCode = "10";
+
+    /** IGV incluido en el subtotal (0 si es exonerado, inafecto o Nuevo RUS). */
+    @Column(nullable = false, precision = 12, scale = 2)
+    private BigDecimal igv = BigDecimal.ZERO;
 }

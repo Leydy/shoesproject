@@ -82,9 +82,17 @@ public class Order extends AuditableEntity implements pe.shoesproject.shared.ten
     @Column(name = "issue_date", nullable = false)
     private java.time.LocalDate issueDate = java.time.LocalDate.now();
 
-    /** Operación gravada (total sin IGV). */
+    /** Valor de venta sin IGV (gravada + exonerada + inafecta). La gravada es taxable − exempt − unaffected. */
     @Column(nullable = false, precision = 12, scale = 2)
     private BigDecimal taxable = BigDecimal.ZERO;
+
+    /** Operación exonerada (incluida en taxable). */
+    @Column(nullable = false, precision = 12, scale = 2)
+    private BigDecimal exempt = BigDecimal.ZERO;
+
+    /** Operación inafecta o exportación (incluida en taxable). */
+    @Column(nullable = false, precision = 12, scale = 2)
+    private BigDecimal unaffected = BigDecimal.ZERO;
 
     @Column(nullable = false, precision = 12, scale = 2)
     private BigDecimal igv = BigDecimal.ZERO;
@@ -127,5 +135,42 @@ public class Order extends AuditableEntity implements pe.shoesproject.shared.ten
     public void addItem(OrderItem item) {
         item.setOrder(this);
         items.add(item);
+    }
+
+    /** Cuotas (ventas al crédito). Un pago inicial entra como la cuota 1, con fecha de la venta. */
+    @OneToMany(mappedBy = "order", cascade = CascadeType.ALL, orphanRemoval = true)
+    @OrderBy("number")
+    private List<OrderInstallment> installments = new ArrayList<>();
+
+    public void addInstallment(OrderInstallment i) {
+        i.setOrder(this);
+        installments.add(i);
+    }
+
+    /** Lo cobrado se aplica en cascada: primero la cuota 1, luego la 2… */
+    public BigDecimal[] installmentsPaid() {
+        BigDecimal left = paid;
+        BigDecimal[] out = new BigDecimal[installments.size()];
+        for (int k = 0; k < out.length; k++) {
+            BigDecimal applied = left.min(installments.get(k).getAmount()).max(BigDecimal.ZERO);
+            out[k] = applied;
+            left = left.subtract(applied);
+        }
+        return out;
+    }
+
+    /** El vencimiento visible es el de la próxima cuota sin cobrar (o la última si ya se cobró todo). */
+    public void refreshDueDate() {
+        if (installments.isEmpty()) {
+            return;
+        }
+        BigDecimal[] p = installmentsPaid();
+        for (int k = 0; k < p.length; k++) {
+            if (p[k].compareTo(installments.get(k).getAmount()) < 0) {
+                dueDate = installments.get(k).getDueDate();
+                return;
+            }
+        }
+        dueDate = installments.get(installments.size() - 1).getDueDate();
     }
 }

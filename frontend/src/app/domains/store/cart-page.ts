@@ -17,7 +17,7 @@ import { StoreLinkPipe } from './store-link.pipe';
     <div class="mx-auto max-w-6xl px-4 py-8">
       @if (order(); as o) {
         <!-- Confirmación -->
-        <div class="card mx-auto max-w-2xl p-8 text-center">
+        <div class="mk-box mx-auto max-w-2xl p-8 text-center">
           <p class="text-5xl">🎉</p>
           <h1 class="mt-3 text-2xl font-extrabold">¡Pedido registrado!</h1>
           <p class="mt-2 text-slate-600">Tu código de pedido es</p>
@@ -45,21 +45,21 @@ import { StoreLinkPipe } from './store-link.pipe';
         <h1 class="mb-6 text-2xl font-extrabold">🛒 Tu carrito</h1>
 
         @if (shop.cart().length === 0) {
-          <div class="card p-10 text-center">
+          <div class="mk-box p-10 text-center">
             <p class="text-5xl">🛒</p>
             <p class="mt-3 font-semibold">Tu carrito está vacío</p>
             <p class="text-sm text-slate-500">Explora el catálogo y agrega los fardos que te interesen.</p>
-            <a [routerLink]="'/' | store" class="btn-primary mt-4">Ir al catálogo</a>
+            <a [routerLink]="'/' | store" class="mk-btn mk-btn-cart mt-4">Ir al catálogo</a>
           </div>
         } @else {
           <div class="grid gap-6 lg:grid-cols-[1fr_24rem]">
             <section class="space-y-6">
-              <div class="card divide-y divide-slate-100">
+              <div class="mk-box divide-y divide-slate-100">
                 @for (l of shop.cart(); track l.bale.id) {
                   <div class="flex gap-4 p-4">
                     <a [routerLink]="['/fardo', l.bale.id] | store"
                        class="flex h-20 w-20 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-gradient-to-br text-3xl {{ visual(l.bale.categoryName).bg }}">
-                      @if (l.bale.imageUrl) { <img [src]="l.bale.imageUrl" [alt]="l.bale.name" class="h-full w-full object-cover" /> }
+                      @if (shop.photos(l.bale)[0]; as src) { <img [src]="src" [alt]="l.bale.name" class="h-full w-full object-cover" /> }
                       @else { {{ visual(l.bale.categoryName).emoji }} }
                     </a>
                     <div class="min-w-0 flex-1">
@@ -81,7 +81,7 @@ import { StoreLinkPipe } from './store-link.pipe';
                 }
               </div>
 
-              <form id="checkout" class="card p-5" (ngSubmit)="checkout()">
+              <form id="checkout" class="mk-box p-5" (ngSubmit)="checkout()">
                 <h2 class="mb-1 text-lg font-bold">Tus datos</h2>
                 <p class="mb-4 text-sm text-slate-500">Con tu DNI o RUC podrás seguir el pedido. No pedimos pago en línea:
                   te contactamos para coordinarlo.</p>
@@ -94,7 +94,7 @@ import { StoreLinkPipe } from './store-link.pipe';
 
             <!-- Resumen -->
             <aside>
-              <div class="card sticky top-24 p-5">
+              <div class="mk-box sticky top-32 p-5">
                 <h2 class="mb-4 text-lg font-bold">Resumen</h2>
                 <div class="space-y-2 text-sm">
                   <div class="flex justify-between"><span>Fardos ({{ shop.cartCount() }})</span><span>{{ shop.cartTotal() | currency: 'PEN' : 'S/' }}</span></div>
@@ -105,7 +105,7 @@ import { StoreLinkPipe } from './store-link.pipe';
                   <span>Total</span><span>{{ shop.cartTotal() | currency: 'PEN' : 'S/' }}</span>
                 </div>
                 @if (error()) { <p class="mb-3 rounded-lg bg-red-50 p-2 text-sm text-red-700">{{ error() }}</p> }
-                <button form="checkout" class="btn-primary w-full py-3 text-base" [disabled]="form.invalid || busy()">
+                <button form="checkout" class="mk-btn mk-btn-cart w-full !py-2.5 !text-[15px]" [disabled]="form.invalid || busy()">
                   {{ busy() ? 'Registrando…' : 'Confirmar pedido' }}
                 </button>
                 @if (form.invalid) { <p class="mt-2 text-center text-xs text-slate-500">Completa tus datos para continuar</p> }
@@ -140,7 +140,7 @@ export class CartPage implements OnInit {
   ngOnInit() {
     // Actualiza precio y stock de lo que quedó guardado en el carrito
     if (this.shop.cart().length) {
-      this.api.bales({ active: true, size: 100 }).subscribe((p) => this.shop.refreshCart(p.content));
+      this.api.bales({ active: true, size: 500 }).subscribe((p) => this.shop.refreshCart(this.shop.forStore(p.content)));
     }
   }
 
@@ -175,7 +175,7 @@ export class CartPage implements OnInit {
           this.error.set(errorMessage(e));
           this.busy.set(false);
           // Si cambió el stock, refresca el carrito para mostrar lo disponible
-          this.api.bales({ active: true, size: 100 }).subscribe((p) => this.shop.refreshCart(p.content));
+          this.api.bales({ active: true, size: 500 }).subscribe((p) => this.shop.refreshCart(this.shop.forStore(p.content)));
         },
       });
   }

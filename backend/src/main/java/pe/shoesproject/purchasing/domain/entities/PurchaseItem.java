@@ -35,4 +35,12 @@ public class PurchaseItem {
 
     @Column(nullable = false, precision = 14, scale = 2)
     private BigDecimal subtotal;
+
+    /** Afectación IGV con la que se compró (SUNAT Catálogo N.° 07). */
+    @Column(name = "tax_affectation_code", nullable = false, length = 2)
+    private String taxAffectationCode = "10";
+
+    /** IGV de la línea (solo factura y afectación gravada onerosa). */
+    @Column(nullable = false, precision = 14, scale = 2)
+    private BigDecimal igv = BigDecimal.ZERO;
 }

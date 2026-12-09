@@ -1,4 +1,4 @@
-import { BaleGrade } from '../../core/models';
+import { BALE_GENDERS, BaleGender, BaleGrade } from '../../core/models';
 
 /** Estilo de la etiqueta de calidad. */
 export const GRADE_STYLE: Record<BaleGrade, string> = {
@@ -35,4 +35,12 @@ export function miniMarkdown(text: string): string {
     .replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')
     .replace(/\*(.+?)\*/g, '<i>$1</i>')
     .replace(/\n/g, '<br>');
+}
+
+export function gradeLabel(g: BaleGrade): string {
+  return g.charAt(0) + g.slice(1).toLowerCase();
+}
+
+export function genderLabel(g: BaleGender | string | null | undefined): string {
+  return BALE_GENDERS.find((x) => x.value === g)?.label ?? '';
 }

@@ -95,7 +95,7 @@ class DemoTourTest {
 
         // ---- 6. Compra al crédito en 3 cuotas y pago de la primera
         int prov = given().auth().oauth2(t).contentType(ContentType.JSON)
-                .body("{\"documentNumber\":\"20123456780\",\"name\":\"Importadora Demo SAC\",\"phone\":\"014445555\",\"creditDays\":30}")
+                .body("{\"documentNumber\":\"20123456786\",\"name\":\"Importadora Demo SAC\",\"phone\":\"014445555\",\"creditDays\":30}")
                 .post("/api/v1/suppliers").then().statusCode(201).extract().path("data.id");
         int compra = given().auth().oauth2(t).contentType(ContentType.JSON)
                 .body("{\"supplierId\":" + prov + ",\"documentType\":\"FACTURA\",\"documentNumber\":\"F001-555\",\"issueDate\":\"" + today

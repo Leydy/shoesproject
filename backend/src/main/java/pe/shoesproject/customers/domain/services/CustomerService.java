@@ -12,4 +12,7 @@ public interface CustomerService {
     CustomerResponseDto create(CustomerRequestDto dto);
 
     CustomerResponseDto update(Long id, CustomerRequestDto dto);
+
+    /** Cliente con ese DNI/RUC en la empresa actual, o null. */
+    CustomerResponseDto findByDocument(String documentNumber);
 }

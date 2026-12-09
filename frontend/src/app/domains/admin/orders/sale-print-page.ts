@@ -70,7 +70,8 @@ import { Order, Receipt, SALE_DOCUMENT_LABELS, StoreInfo } from '../../../core/m
                 <tr class="border-b border-slate-200">
                   <td class="py-1.5">{{ i.quantity }}</td><td>FARDO</td><td class="font-mono text-xs">{{ i.baleCode }}</td>
                   <td>{{ i.baleName }}
-                    @if (i.listPrice > i.unitPrice) { <span class="text-xs text-slate-500">(precio lista {{ i.listPrice | number: '1.2-2' }})</span> }</td>
+                    @if (i.listPrice > i.unitPrice) { <span class="text-xs text-slate-500">(precio lista {{ i.listPrice | number: '1.2-2' }})</span> }
+                    @if (i.lots?.length) { <span class="block text-xs text-slate-500">Lote: {{ lotsText(i) }}</span> }</td>
                   <td class="text-right">{{ i.unitPrice | number: '1.2-2' }}</td>
                   <td class="text-right">{{ i.subtotal | number: '1.2-2' }}</td>
                 </tr>
@@ -92,7 +93,9 @@ import { Order, Receipt, SALE_DOCUMENT_LABELS, StoreInfo } from '../../../core/m
             </div>
             <dl class="w-64 text-sm">
               @if (o.discount > 0) { <div class="flex justify-between"><dt>Descuento</dt><dd>{{ o.discount | number: '1.2-2' }}</dd></div> }
-              <div class="flex justify-between"><dt>Op. gravada</dt><dd>{{ o.taxable | number: '1.2-2' }}</dd></div>
+              <div class="flex justify-between"><dt>Op. gravada</dt><dd>{{ o.taxable - (o.exempt ?? 0) - (o.unaffected ?? 0) | number: '1.2-2' }}</dd></div>
+              @if (o.exempt) { <div class="flex justify-between"><dt>Op. exonerada</dt><dd>{{ o.exempt | number: '1.2-2' }}</dd></div> }
+              @if (o.unaffected) { <div class="flex justify-between"><dt>Op. inafecta</dt><dd>{{ o.unaffected | number: '1.2-2' }}</dd></div> }
               <div class="flex justify-between"><dt>IGV 18 %</dt><dd>{{ o.igv | number: '1.2-2' }}</dd></div>
               <div class="mt-1 flex justify-between border-t-2 border-slate-800 pt-1 text-lg font-bold"><dt>TOTAL</dt><dd>S/ {{ o.total | number: '1.2-2' }}</dd></div>
               @if (o.balance > 0 && o.status !== 'CANCELADO') {
@@ -123,11 +126,14 @@ import { Order, Receipt, SALE_DOCUMENT_LABELS, StoreInfo } from '../../../core/m
           <div class="my-2 border-t border-dashed border-slate-500"></div>
           @for (i of o.items; track i.baleId) {
             <div>{{ i.baleCode }} {{ i.baleName }}</div>
+            @if (i.lots?.length) { <div class="text-[10px]">Lote: {{ lotsText(i) }}</div> }
             <div class="flex justify-between"><span>{{ i.quantity }} x {{ i.unitPrice | number: '1.2-2' }}</span><span>{{ i.subtotal | number: '1.2-2' }}</span></div>
           }
           <div class="my-2 border-t border-dashed border-slate-500"></div>
           @if (o.discount > 0) { <div class="flex justify-between"><span>Descuento</span><span>{{ o.discount | number: '1.2-2' }}</span></div> }
-          <div class="flex justify-between"><span>Op. gravada</span><span>{{ o.taxable | number: '1.2-2' }}</span></div>
+          <div class="flex justify-between"><span>Op. gravada</span><span>{{ o.taxable - (o.exempt ?? 0) - (o.unaffected ?? 0) | number: '1.2-2' }}</span></div>
+          @if (o.exempt) { <div class="flex justify-between"><span>Op. exonerada</span><span>{{ o.exempt | number: '1.2-2' }}</span></div> }
+          @if (o.unaffected) { <div class="flex justify-between"><span>Op. inafecta</span><span>{{ o.unaffected | number: '1.2-2' }}</span></div> }
           <div class="flex justify-between"><span>IGV 18 %</span><span>{{ o.igv | number: '1.2-2' }}</span></div>
           <div class="flex justify-between text-base font-bold"><span>TOTAL S/</span><span>{{ o.total | number: '1.2-2' }}</span></div>
           <div class="mt-1">SON: {{ words() }}</div>
@@ -180,5 +186,11 @@ export class SalePrintPage implements OnInit {
   print() {
     localStorage.setItem('printFormat', this.format());
     window.print();
+  }
+
+  /** "L-000001 ×2 (vence 30/06/27) · L-000002 ×1" */
+  lotsText(i: { lots?: { code: string; quantity: number; expiresAt: string | null; returned: boolean }[] }) {
+    return (i.lots ?? []).filter((l) => !l.returned).map((l) =>
+      `${l.code === 'SIN-LOTE' ? 'sin lote' : l.code} ×${l.quantity}${l.expiresAt ? ' (vence ' + l.expiresAt.split('-').reverse().join('/') + ')' : ''}`).join(' · ');
   }
 }

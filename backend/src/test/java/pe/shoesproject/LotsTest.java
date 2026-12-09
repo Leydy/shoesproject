@@ -47,7 +47,7 @@ class LotsTest {
                 .body("{\"baleId\":" + baleId + ",\"unitCost\":100}").post("/api/v1/inventory/opening")
                 .then().statusCode(200);
         int supplierId = given().auth().oauth2(token).contentType(ContentType.JSON)
-                .body("{\"documentNumber\":\"20999888777\",\"name\":\"Proveedor Lotes SAC\",\"creditDays\":0}")
+                .body("{\"documentNumber\":\"20999888772\",\"name\":\"Proveedor Lotes SAC\",\"creditDays\":0}")
                 .post("/api/v1/suppliers").then().statusCode(201).extract().path("data.id");
 
         purchase(token, supplierId, baleId, 3, "L-A", today.plusDays(60));

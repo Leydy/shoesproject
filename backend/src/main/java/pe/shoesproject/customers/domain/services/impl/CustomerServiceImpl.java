@@ -35,6 +35,12 @@ public class CustomerServiceImpl implements CustomerService {
     }
 
     @Override
+    public CustomerResponseDto findByDocument(String documentNumber) {
+        Customer c = repository.find("documentNumber", documentNumber).firstResult();
+        return c == null ? null : mapper.toDto(c);
+    }
+
+    @Override
     @Transactional
     public CustomerResponseDto create(CustomerRequestDto dto) {
         if (repository.existsByDocument(dto.documentNumber(), null)) {

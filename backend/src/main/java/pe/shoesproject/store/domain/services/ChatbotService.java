@@ -110,6 +110,9 @@ public class ChatbotService {
         }
 
         List<Bale> all = baleRepository.list("active = true and stock > 0");
+        // Precio de la tienda: el más caro del detalle de las listas de precios vigentes
+        Map<Long, BigDecimal[]> prices = priceLists.storePrices(all);
+        java.util.function.Function<Bale, BigDecimal> price = b -> prices.containsKey(b.getId()) ? prices.get(b.getId())[0] : b.getPrice();
         List<Category> categories = categoryRepository.list("active", true);
 
         if (has(text, "categoria", "categorias", "que venden", "que tienen", "catalogo", "tipos de fardo")) {
@@ -151,13 +154,13 @@ public class ChatbotService {
         Matcher max = MAX_PRICE.matcher(text);
         if (max.find()) {
             BigDecimal limit = new BigDecimal(max.group(2));
-            s = s.filter(b -> b.getPrice().compareTo(limit) <= 0);
+            s = s.filter(b -> price.apply(b).compareTo(limit) <= 0);
             filters += " hasta S/ " + limit;
         }
         Matcher min = MIN_PRICE.matcher(text);
         if (min.find()) {
             BigDecimal limit = new BigDecimal(min.group(2));
-            s = s.filter(b -> b.getPrice().compareTo(limit) >= 0);
+            s = s.filter(b -> price.apply(b).compareTo(limit) >= 0);
             filters += " desde S/ " + limit;
         }
         List<String> terms = searchTerms(text).stream()
@@ -177,10 +180,10 @@ public class ChatbotService {
         Comparator<Bale> order = Comparator.comparing(Bale::getName);
         String intro;
         if (has(text, "barato", "baratos", "economico", "economicos", "menor precio", "oferta", "ofertas", "promocion")) {
-            order = Comparator.comparing(Bale::getPrice);
+            order = Comparator.comparing(price);
             intro = "Los más económicos";
         } else if (has(text, "caro", "caros", "mejor", "mejores", "premium", "top")) {
-            order = Comparator.comparing(Bale::getPrice).reversed();
+            order = Comparator.comparing(price).reversed();
             intro = "Los de mayor valor";
         } else {
             intro = "Encontré estos fardos";
@@ -205,8 +208,16 @@ public class ChatbotService {
 
     // ---------------------------------------------------------------- helpers
 
+    @Inject
+    pe.shoesproject.pricing.domain.services.PriceListService priceLists;
+
     private ChatResponse answer(String reply, List<Bale> bales, List<String> suggestions, String link) {
-        return new ChatResponse(reply, mapper.toBaleDtos(bales), suggestions, link);
+        Map<Long, BigDecimal[]> prices = priceLists.storePrices(bales);
+        return new ChatResponse(reply, bales.stream().map(b -> {
+            BigDecimal[] r = prices.get(b.getId());
+            var dto = mapper.toDto(b);
+            return r == null ? dto : dto.withStorePrices(r[0], r[1]);
+        }).toList(), suggestions, link);
     }
 
     private static boolean has(String text, String... keys) {

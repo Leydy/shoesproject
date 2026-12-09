@@ -31,6 +31,42 @@ public class LotService {
     @Inject
     BranchContext branchContext;
 
+    @Inject
+    StockService stock;
+
+    @Inject
+    pe.shoesproject.pricing.domain.services.PriceListService priceLists;
+
+    /** Lote que se puede vender ahora en la sucursal, con su precio que rige y si es el que debe salir primero. */
+    public record SaleLot(Long lotId, String code, LocalDate receivedDate, LocalDate expiresAt, Long daysToExpire,
+                          int stock, String supplierName, String purchaseCode, java.math.BigDecimal price, String priceSource,
+                          boolean first) {
+    }
+
+    /** Lotes con stock en la sucursal actual, en el orden en que deben salir (vence antes; si no vencen, el más antiguo). */
+    @Transactional
+    public List<SaleLot> forSale(Long baleId) {
+        pe.shoesproject.catalog.domain.entities.Bale bale = em.find(pe.shoesproject.catalog.domain.entities.Bale.class, baleId);
+        if (bale == null) {
+            throw new NotFoundException("Fardo no encontrado: " + baleId);
+        }
+        List<StockService.LotForSale> lots = stock.lotsForSale(bale, branchContext.id());
+        List<Long> purchaseIds = lots.stream().map(StockService.LotForSale::purchaseId).filter(Objects::nonNull).toList();
+        Map<Long, String> purchaseCodes = purchaseIds.isEmpty() ? Map.of() : em.createQuery(
+                        "select p.id, p.code from Purchase p where p.id in ?1", Object[].class)
+                .setParameter(1, purchaseIds).getResultList().stream()
+                .collect(Collectors.toMap(r -> (Long) r[0], r -> (String) r[1]));
+        List<SaleLot> out = new ArrayList<>();
+        for (int i = 0; i < lots.size(); i++) {
+            StockService.LotForSale l = lots.get(i);
+            var price = priceLists.effective(baleId, l.lotId(), null);
+            out.add(new SaleLot(l.lotId(), l.code(), l.receivedDate(), l.expiresAt(), l.daysToExpire(), l.stock(),
+                    l.supplierName(), l.purchaseId() == null ? null : purchaseCodes.get(l.purchaseId()), price.price(),
+                    price.source(), i == 0));
+        }
+        return out;
+    }
+
     public enum LotStatus { VENCIDO, POR_VENCER, VIGENTE, AGOTADO }
 
     public record LotBranch(Long branchId, String branchName, int stock) {

@@ -11,6 +11,7 @@ import pe.shoesproject.platform.domain.entities.CompanyStatus;
 import pe.shoesproject.platform.domain.services.PlatformService;
 import pe.shoesproject.security.domain.entities.Roles;
 import pe.shoesproject.shared.response.ApiResponse;
+import pe.shoesproject.shared.response.PageResponse;
 
 import java.util.List;
 
@@ -52,6 +53,16 @@ public class PlatformController {
     @Path("/companies")
     public ApiResponse<List<CompanyResponse>> companies() {
         return ApiResponse.success("Empresas", service.companies());
+    }
+
+    /** Empresas paginadas: q, planId, health (OPERATIVA|AL_DIA|POR_VENCER|NO_OPERATIVA|VENCIDA|SUSPENDIDA); sort (tradeName|expiresAt|monthlyPrice|createdAt). */
+    @GET
+    @Path("/companies/page")
+    public ApiResponse<PageResponse<CompanyResponse>> companyPage(
+            @QueryParam("q") String q, @QueryParam("planId") Long planId, @QueryParam("health") String health,
+            @QueryParam("page") @DefaultValue("0") int page, @QueryParam("size") @DefaultValue("10") int size,
+            @QueryParam("sort") @DefaultValue("tradeName") String sort, @QueryParam("dir") @DefaultValue("asc") String dir) {
+        return ApiResponse.success("Empresas", service.companyPage(q, planId, health, page, size, sort, dir));
     }
 
     @POST

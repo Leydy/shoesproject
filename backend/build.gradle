@@ -38,6 +38,8 @@ dependencies {
     implementation 'io.quarkus:quarkus-smallrye-openapi'
     implementation 'io.quarkus:quarkus-smallrye-health'
     implementation 'io.quarkus:quarkus-config-yaml'
+    // Lectura del HTML del portal de consulta RUC de SUNAT
+    implementation 'org.jsoup:jsoup:1.17.2'
 
     // MapStruct + Lombok
     implementation "org.mapstruct:mapstruct:${mapstructVersion}"

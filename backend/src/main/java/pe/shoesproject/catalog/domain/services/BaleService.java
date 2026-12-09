@@ -15,4 +15,11 @@ public interface BaleService {
     BaleResponseDto update(Long id, BaleRequestDto dto);
 
     void delete(Long id);
+
+    /** Lo encontrado al escanear: el fardo y, si se escaneó un lote, ese lote. */
+    record ScanResult(BaleResponseDto bale, Long lotId, String lotCode, String matchedBy) {
+    }
+
+    /** Busca por código de barras, código del fardo o código de lote. */
+    ScanResult scan(String code);
 }
