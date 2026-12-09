@@ -136,6 +136,10 @@ public class SalesChatService {
         if (t.startsWith("elegir:")) {
             return choose(s, parseId(t));
         }
+        if (wantsCheckout(t) && !s.cartMap().isEmpty()
+                && EnumSet.of(State.MENU, State.FIN, State.CATALOGO, State.BUSCAR, State.SEGUIR, State.PEDIDO).contains(state(s))) {
+            return checkout(s);
+        }
         if (t.startsWith("cat:")) {
             Long cat = parseId(t);
             return browse(s, cat, null, null);
@@ -321,7 +325,7 @@ public class SalesChatService {
             go(s, State.NOMBRE);
             return prompt(s, null);
         }
-        if (!YES.contains(t)) {
+        if (!YES.contains(t) && !t.matches("(si|confirmar|confirmo|reservar)\\b.*")) {
             return retry(s);
         }
         try {
@@ -436,10 +440,9 @@ public class SalesChatService {
         if (!changes.isEmpty()) {
             return showCart(s, "Ojo: " + String.join("; ", changes) + ". Revisa tu pedido.");
         }
-        go(s, s.getCustomerName() == null ? State.NOMBRE
-                : s.getDocumentNumber() == null ? State.DOCUMENTO
-                : s.getPhone() == null ? State.CELULAR : State.RESUMEN);
-        return prompt(s, null);
+        // Los datos se piden en cada reserva; los de la vez anterior se ofrecen como botón
+        go(s, State.NOMBRE);
+        return prompt(s, "¡Perfecto! Ahora necesito unos datos para registrar tu reserva. 📝");
     }
 
     // ================================================================ preguntas de cada paso
@@ -570,7 +573,7 @@ public class SalesChatService {
     private static List<ChatOption> withPrevious(String value) {
         List<ChatOption> out = new ArrayList<>();
         if (value != null) {
-            out.add(opt(value, value));
+            out.add(opt("↩️ Usar " + value, value));
         }
         out.add(opt("🗑️ Cancelar", "cancelar"));
         return out;
@@ -716,6 +719,12 @@ public class SalesChatService {
 
     private static ChatOption opt(String label, String value) {
         return new ChatOption(label, value);
+    }
+
+    /** «continuar», «continuar la reserva», «quiero reservar», «hacer la reserva»… */
+    private static boolean wantsCheckout(String t) {
+        return t.equals("continuar") || t.equals("reservar") || t.startsWith("continuar ")
+                || t.matches(".*\\b(continuar con|continuar la|hacer la reserva|quiero reservar|reservar ya|finalizar|terminar)\\b.*");
     }
 
     private static Integer number(String t) {

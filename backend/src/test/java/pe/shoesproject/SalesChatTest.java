@@ -195,6 +195,17 @@ class SalesChatTest {
                 .body("data.status", is("CANCELADA"));
         org.junit.jupiter.api.Assertions.assertEquals(3, stock(a));
         org.junit.jupiter.api.Assertions.assertEquals(3, stock(b));
+        // Segunda reserva en la misma conversación: vuelve a pedir los datos (ofrece los anteriores como botón)
+        say(s, "elegir:" + a);
+        say(s, "1");
+        say(s, "continuar la reserva").body("data.state", is("NOMBRE"))
+                .body("data.text", containsString("nombre completo"))
+                .body("data.options.value", hasItem("Pedro Soto"));
+        say(s, "Pedro Soto").body("data.state", is("DOCUMENTO"));
+        say(s, "12345678").body("data.state", is("CELULAR"));
+        say(s, "987 111 222").body("data.state", is("RESUMEN")).body("data.customer.phone", is("987111222"));
+        say(s, "sí, confirmo").body("data.state", is("FIN"));
+
         // Ya anulada no se puede volver a anular
         given().auth().oauth2(token).contentType(ContentType.JSON).post("/api/v1/reservations/" + id + "/cancel").then().statusCode(409);
     }
