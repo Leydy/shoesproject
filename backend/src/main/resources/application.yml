@@ -69,6 +69,8 @@ quarkus:
 
   flyway:
     migrate-at-start: true
+    # db/cleanup quita los datos de ejemplo de las primeras migraciones (en pruebas no se carga: las pruebas los usan)
+    locations: db/migration,db/cleanup
 
   hibernate-orm:
     schema-management:
@@ -114,3 +116,5 @@ quarkus:
       password: ""
       jdbc:
         url: jdbc:h2:mem:shoes;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH;DB_CLOSE_DELAY=-1
+    flyway:
+      locations: db/migration

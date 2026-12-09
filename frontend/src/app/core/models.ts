@@ -1547,6 +1547,14 @@ export interface CompanyProfile extends CompanySettings {
   daysLeft: number;
 }
 
+/** Pase a producción: MOVEMENTS = solo movimientos; ALL = también productos, clientes, proveedores y listas. */
+export type ResetScope = 'MOVEMENTS' | 'ALL';
+export interface ResetResult {
+  scope: ResetScope;
+  totalRows: number;
+  deleted: Record<string, number>;
+}
+
 export interface Branch {
   id: number;
   name: string;

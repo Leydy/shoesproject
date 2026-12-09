@@ -101,6 +101,8 @@ import {
   CompanySort,
   CompanyUpdateRequest,
   CompanyProfile,
+  ResetResult,
+  ResetScope,
   TaxRegime,
   CompanySettings,
   Branch,
@@ -283,6 +285,10 @@ export class ApiService {
 
   setTaxRegime(taxRegime: TaxRegime) {
     return this.put<CompanyProfile>('/company/tax-regime', { taxRegime });
+  }
+  /** Pase a producción: borra los datos de prueba de la empresa (solo el Administrador). */
+  resetCompanyData(body: { scope: ResetScope; confirmName: string; password: string }) {
+    return this.post<ResetResult>('/company/reset-data', body);
   }
 
   // ---- Stock por sucursal y traslados

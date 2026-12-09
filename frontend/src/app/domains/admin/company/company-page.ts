@@ -1,12 +1,27 @@
 import { DatePipe } from '@angular/common';
-import { Component, inject, OnInit, signal } from '@angular/core';
+import { Component, computed, inject, OnInit, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ApiService, errorMessage } from '../../../core/api.service';
+import { AuthService } from '../../../core/auth/auth.service';
 import { BranchService } from '../../../core/branch.service';
-import { Branch, BranchRequest, CompanyProfile, CompanySettings, TAX_REGIMES } from '../../../core/models';
+import { Branch, BranchRequest, CompanyProfile, CompanySettings, ResetResult, ResetScope, TAX_REGIMES } from '../../../core/models';
 import { Toast, Toaster } from '../../../shared/list';
 import { Tooltip } from '../../../shared/ui/tooltip';
 import { AdminIcon } from '../admin-icon';
+
+/** Nombres legibles de lo que borra el pase a producción. */
+const RESET_LABELS: Record<string, string> = {
+  cash_movements: 'Movimientos de caja', customer_receipts: 'Cobros', supplier_payments: 'Pagos a proveedores',
+  cash_sessions: 'Turnos de caja', lot_allocations: 'Salidas por lote', inventory_movements: 'Kardex',
+  inventory_adjustment_items: 'Líneas de ajustes', inventory_adjustments: 'Ajustes de inventario',
+  stock_transfer_items: 'Líneas de traslados', stock_transfers: 'Traslados', reservation_items: 'Líneas de reservas',
+  reservations: 'Reservas', inquiries: 'Consultas de la tienda', chat_sessions: 'Chats', order_installments: 'Cuotas de ventas',
+  order_items: 'Líneas de ventas', orders: 'Ventas', 'price_list_items (de lotes)': 'Precios por lote', lot_stock: 'Stock por lote',
+  lots: 'Lotes', purchase_installments: 'Cuotas de compras', purchase_items: 'Líneas de compras', purchases: 'Compras',
+  journal_lines: 'Líneas de asientos', journal_entries: 'Asientos contables', branch_stock: 'Stock por sucursal',
+  price_list_items: 'Precios en listas', price_lists: 'Listas de precios', bale_images: 'Fotos de productos', bales: 'Productos',
+  categories: 'Categorías', customers: 'Clientes', suppliers: 'Proveedores',
+};
 
 /** Mi empresa: datos que salen en la tienda y en los comprobantes, y las sucursales. */
 @Component({
@@ -133,6 +148,68 @@ import { AdminIcon } from '../admin-icon';
       @if (profile(); as p) { <p class="mt-3 text-xs text-stone-500">Tu plan permite hasta {{ p.maxBranches }} sucursal(es).</p> }
     </section>
 
+    <!-- Pase a producción: borrar los datos de prueba de la capacitación -->
+    @if (isAdmin()) {
+      <section class="card mt-8 border-red-200 p-5">
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 class="flex items-center gap-2 font-semibold text-red-800"><app-admin-icon name="warning" cls="h-4 w-4" /> Pase a producción</h2>
+            <p class="mt-1 max-w-2xl text-sm text-stone-600">
+              ¿Capacitaste a tu equipo con datos de prueba? Bórralos aquí y empieza a trabajar de verdad, sin reinstalar nada.
+              Solo afecta a <b>{{ profile()?.tradeName }}</b>; tus usuarios, roles, sucursales, series, formas de pago y plan de cuentas se quedan.
+            </p>
+          </div>
+          @if (!resetForm()) { <button class="btn-ghost border border-red-300 text-red-700 hover:bg-red-50" (click)="openReset()"><app-admin-icon name="trash" cls="h-4 w-4" /> Borrar datos de prueba</button> }
+        </div>
+
+        @if (resetForm(); as r) {
+          <div class="mt-4 space-y-4 rounded border border-red-200 bg-red-50/50 p-4" animate.enter="anim-expand-in" animate.leave="anim-collapse-out">
+            <fieldset class="grid gap-3 sm:grid-cols-2">
+              <legend class="label mb-2">¿Qué quieres borrar?</legend>
+              <label class="flex cursor-pointer gap-3 rounded border bg-white p-3 text-sm" [class.border-red-400]="r.scope === 'MOVEMENTS'">
+                <input type="radio" name="reset-scope" value="MOVEMENTS" [(ngModel)]="r.scope" class="mt-1" />
+                <span><b class="text-stone-900">Solo movimientos</b><br />
+                  <span class="text-stone-600">Ventas, compras, caja, stock (queda en 0), kardex, lotes, cobros y pagos, asientos, reservas y chats.
+                  Las boletas y facturas vuelven a empezar en 1. <b>Se quedan</b> productos, clientes, proveedores y listas de precios.</span></span>
+              </label>
+              <label class="flex cursor-pointer gap-3 rounded border bg-white p-3 text-sm" [class.border-red-400]="r.scope === 'ALL'">
+                <input type="radio" name="reset-scope" value="ALL" [(ngModel)]="r.scope" class="mt-1" />
+                <span><b class="text-stone-900">Todo</b><br />
+                  <span class="text-stone-600">Lo anterior y además productos (con sus fotos), categorías, clientes, proveedores y listas de precios.
+                  La empresa queda como recién creada.</span></span>
+              </label>
+            </fieldset>
+            <div class="grid gap-3 sm:grid-cols-2">
+              <div><label class="label" for="rs-name">Escribe <b>{{ profile()?.tradeName }}</b> para confirmar</label>
+                <input id="rs-name" class="input" autocomplete="off" [(ngModel)]="r.confirmName" /></div>
+              <div><label class="label" for="rs-pass">Tu contraseña</label>
+                <input id="rs-pass" class="input" type="password" autocomplete="current-password" [(ngModel)]="r.password" /></div>
+            </div>
+            <p class="text-xs font-semibold text-red-800">Esto no se puede deshacer. Si ya emitiste comprobantes reales a SUNAT con estas series, no reinicies: los números se repetirían.</p>
+            <div class="flex justify-end gap-2">
+              <button class="btn-ghost" (click)="resetForm.set(null)">Cancelar</button>
+              <button class="btn-primary bg-red-700 hover:bg-red-800" [disabled]="!canReset(r) || resetting()" (click)="doReset(r)">
+                @if (resetting()) { <span class="h-4 w-4 rounded-full border-2 border-white/40 border-t-white anim-spin"></span> }
+                @else { <app-admin-icon name="trash" cls="h-4 w-4" /> }
+                Borrar y pasar a producción
+              </button>
+            </div>
+          </div>
+        }
+
+        @if (resetResult(); as res) {
+          <div class="mt-4 rounded border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900" animate.enter="anim-rise-in">
+            <b>Listo: se borraron {{ res.totalRows }} registro(s).</b> Tu empresa está lista para trabajar en producción.
+            @if (resetLines().length) {
+              <ul class="mt-2 grid gap-x-6 gap-y-0.5 text-xs text-emerald-800 sm:grid-cols-3">
+                @for (l of resetLines(); track l.label) { <li>{{ l.label }}: <b>{{ l.count }}</b></li> }
+              </ul>
+            }
+          </div>
+        }
+      </section>
+    }
+
     <app-toast [toast]="toast.current()" />
   `,
 })
@@ -147,6 +224,13 @@ export class CompanyPage implements OnInit {
   readonly error = signal<string | null>(null);
   readonly saving = signal(false);
   readonly savingBranch = signal(false);
+  readonly isAdmin = inject(AuthService).isAdmin;
+  readonly resetForm = signal<{ scope: ResetScope; confirmName: string; password: string } | null>(null);
+  readonly resetResult = signal<ResetResult | null>(null);
+  readonly resetting = signal(false);
+  readonly resetLines = computed(() =>
+    Object.entries(this.resetResult()?.deleted ?? {}).map(([table, count]) => ({ label: RESET_LABELS[table] ?? table, count })),
+  );
   form: CompanySettings | null = null;
   paymentText = '';
 
@@ -181,6 +265,33 @@ export class CompanyPage implements OnInit {
       },
       error: (e) => {
         this.saving.set(false);
+        this.error.set(errorMessage(e));
+      },
+    });
+  }
+
+  openReset() {
+    this.resetResult.set(null);
+    this.resetForm.set({ scope: 'MOVEMENTS', confirmName: '', password: '' });
+  }
+
+  canReset(r: { confirmName: string; password: string }) {
+    const name = this.profile()?.tradeName ?? '';
+    return !!r.password && r.confirmName.trim().toLowerCase() === name.trim().toLowerCase();
+  }
+
+  doReset(r: { scope: ResetScope; confirmName: string; password: string }) {
+    this.error.set(null);
+    this.resetting.set(true);
+    this.api.resetCompanyData(r).subscribe({
+      next: (res) => {
+        this.resetting.set(false);
+        this.resetForm.set(null);
+        this.resetResult.set(res);
+        this.toast.ok('Datos de prueba borrados: ya puedes trabajar en producción.');
+      },
+      error: (e) => {
+        this.resetting.set(false);
         this.error.set(errorMessage(e));
       },
     });

@@ -7,6 +7,7 @@ import jakarta.ws.rs.*;
 import jakarta.ws.rs.core.MediaType;
 import org.eclipse.microprofile.openapi.annotations.tags.Tag;
 import pe.shoesproject.platform.application.dto.PlatformDtos.*;
+import pe.shoesproject.platform.domain.services.CompanyResetService;
 import pe.shoesproject.platform.domain.services.CompanyService;
 import pe.shoesproject.security.domain.entities.Roles;
 import pe.shoesproject.shared.response.ApiResponse;
@@ -22,6 +23,15 @@ public class CompanyController {
 
     @Inject
     CompanyService service;
+
+    @Inject
+    CompanyResetService reset;
+
+    @Inject
+    pe.shoesproject.security.domain.services.AccessGuard access;
+
+    @Inject
+    org.eclipse.microprofile.jwt.JsonWebToken jwt;
 
     @GET
     @RolesAllowed({Roles.ADMIN, Roles.VENDEDOR})
@@ -54,6 +64,27 @@ public class CompanyController {
     @RolesAllowed(Roles.ADMIN)
     public ApiResponse<BranchResponse> updateBranch(@PathParam("id") Long id, @Valid BranchRequest dto) {
         return ApiResponse.success("Sucursal actualizada", service.updateBranch(id, dto));
+    }
+
+    public record ResetDataRequest(
+            @jakarta.validation.constraints.NotNull CompanyResetService.Scope scope,
+            @jakarta.validation.constraints.NotBlank String confirmName,
+            @jakarta.validation.constraints.NotBlank String password) {
+    }
+
+    /**
+     * Pase a producción: borra los datos de prueba de esta empresa (ver {@link CompanyResetService}). Solo el rol ADMIN
+     * real de la empresa (no un rol propio con nivel de administrador), confirmando nombre de la empresa y contraseña.
+     */
+    @POST
+    @Path("/reset-data")
+    @RolesAllowed(Roles.ADMIN)
+    public ApiResponse<CompanyResetService.ResetResult> resetData(@Valid ResetDataRequest dto) {
+        if (!access.realRoles().contains(Roles.ADMIN)) {
+            throw new io.quarkus.security.ForbiddenException("Solo el Administrador de la empresa puede pasarla a producción");
+        }
+        var result = reset.reset(jwt.getName(), dto.scope(), dto.confirmName(), dto.password());
+        return ApiResponse.success("Datos de prueba borrados: la empresa quedó lista para producción", result);
     }
 
     public record TaxRegimeRequest(@jakarta.validation.constraints.NotNull pe.shoesproject.platform.domain.entities.TaxRegime taxRegime) {
