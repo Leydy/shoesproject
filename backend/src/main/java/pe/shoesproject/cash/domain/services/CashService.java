@@ -107,6 +107,82 @@ public class CashService {
                 .getResultList().stream().map(this::toSummary).toList();
     }
 
+    // ================================================================ reporte por día
+
+    /**
+     * Reporte de cajas de un día: turnos abiertos ese día (de la sucursal indicada o de todas), con su arqueo,
+     * totales por medio de pago y tipo, y el resumen de cada día de ese mes.
+     */
+    @Transactional
+    public DayReport dayReport(LocalDate date, Long branchId) {
+        LocalDate day = date != null ? date : LocalDate.now();
+        List<SessionResponse> sessions = sessionsBetween(day, day, branchId).stream().map(this::toDto).toList();
+
+        BigDecimal opening = BigDecimal.ZERO, in = BigDecimal.ZERO, out = BigDecimal.ZERO, expected = BigDecimal.ZERO,
+                counted = BigDecimal.ZERO, diff = BigDecimal.ZERO, income = BigDecimal.ZERO, outcome = BigDecimal.ZERO;
+        Map<PaymentMethod, BigDecimal> byMethod = new EnumMap<>(PaymentMethod.class);
+        Map<CashMovementType, BigDecimal> byType = new EnumMap<>(CashMovementType.class);
+        int closed = 0;
+        for (SessionResponse s : sessions) {
+            opening = opening.add(s.openingAmount());
+            in = in.add(s.cashIn());
+            out = out.add(s.cashOut());
+            if (s.status() == CashSessionStatus.CERRADA) {
+                closed++;
+                expected = expected.add(nz(s.expectedCash()));
+                counted = counted.add(nz(s.countedCash()));
+                diff = diff.add(nz(s.difference()));
+            } else {
+                expected = expected.add(s.currentCash());
+            }
+            s.netByMethod().forEach((k, v) -> byMethod.merge(k, v, BigDecimal::add));
+            s.totalsByType().forEach((k, v) -> byType.merge(k, v, BigDecimal::add));
+            for (MovementResponse m : s.movements()) {
+                if (!m.active() || m.type() == CashMovementType.ANULACION) continue; // anulado y su contrapartida no cuentan
+                if ("I".equals(m.direction())) income = income.add(m.amount());
+                else outcome = outcome.add(m.amount());
+            }
+        }
+        return new DayReport(day, branchId, sessions.size(), closed, sessions.size() - closed, opening, in, out,
+                expected, counted, diff, income, outcome, byMethod, byType, sessions, month(day, branchId));
+    }
+
+    private List<DaySummary> month(LocalDate day, Long branchId) {
+        LocalDate first = day.withDayOfMonth(1);
+        LocalDate last = day.withDayOfMonth(day.lengthOfMonth());
+        Map<LocalDate, List<CashSession>> byDay = new TreeMap<>();
+        sessionsBetween(first, last, branchId).forEach(s -> byDay.computeIfAbsent(s.getOpenedAt().toLocalDate(), k -> new ArrayList<>()).add(s));
+        List<DaySummary> out = new ArrayList<>();
+        for (LocalDate d = first; !d.isAfter(last); d = d.plusDays(1)) {
+            List<CashSession> list = byDay.getOrDefault(d, List.of());
+            BigDecimal income = BigDecimal.ZERO, outcome = BigDecimal.ZERO, diff = BigDecimal.ZERO;
+            int open = 0;
+            for (CashSession s : list) {
+                for (CashMovement m : movements(s)) {
+                    if (!Boolean.TRUE.equals(m.getActive()) || m.getType() == CashMovementType.ANULACION) continue;
+                    if (m.isIncome()) income = income.add(m.getAmount());
+                    else outcome = outcome.add(m.getAmount());
+                }
+                if (s.getStatus() == CashSessionStatus.ABIERTA) open++;
+                diff = diff.add(nz(s.getDifference()));
+            }
+            out.add(new DaySummary(d, list.size(), open, income, outcome, diff));
+        }
+        return out;
+    }
+
+    private List<CashSession> sessionsBetween(LocalDate from, LocalDate to, Long branchId) {
+        return Panache.getEntityManager().createQuery(
+                        "from CashSession s where s.openedAt >= ?1 and s.openedAt < ?2 and (?3 is null or s.branchId = ?3)"
+                                + " order by s.branchId, s.openedAt", CashSession.class)
+                .setParameter(1, from.atStartOfDay()).setParameter(2, to.plusDays(1).atStartOfDay())
+                .setParameter(3, branchId).getResultList();
+    }
+
+    private static BigDecimal nz(BigDecimal v) {
+        return v == null ? BigDecimal.ZERO : v;
+    }
+
     // ================================================================ movimientos
 
     /**

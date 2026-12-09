@@ -14,7 +14,7 @@ import random
 import string
 import subprocess
 import sys
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 
 import requests
 
@@ -362,6 +362,7 @@ def main():
     backdate_orders(orders)
     seed_details()
     seed_gallery()
+    seed_cash_history()
 
     # Cobros a clientes que deben (abonos)
     rec = call("GET", "/receivables") or {"customers": []}
@@ -583,6 +584,119 @@ def seed_gallery():
     sql(GALLERY_SQL)
     print("galería de fotos de los fardos demo lista")
 
+
+# ---------------------------------------------------------------- historial de cajas (turnos cerrados)
+
+CASHIERS = ["admin@shoesproject.pe", "demo.usuario001@shoesproject.pe", "demo.usuario002@shoesproject.pe",
+            "demo.usuario003@shoesproject.pe"]
+DAY_EXPENSES = [("DEMO Movilidad", "6311", 8, 40), ("DEMO Útiles de oficina", "6599", 10, 60), ("DEMO Limpieza", "6599", 10, 45),
+                ("DEMO Flete de mercadería", "6311", 40, 220), ("DEMO Refrigerio del personal", "6599", 15, 60),
+                ("DEMO Bolsas y embalaje", "6599", 12, 80), ("DEMO Recarga de celular", "6599", 10, 30)]
+DAY_INCOMES = [("DEMO Venta de cajas vacías", "7599", 5, 40), ("DEMO Reembolso de flete", "7599", 20, 90)]
+SALE_METHODS = ["EFECTIVO"] * 5 + ["YAPE_PLIN"] * 4 + ["TARJETA"] * 2 + ["TRANSFERENCIA"] * 2 + ["DEPOSITO"]
+CASH_NOTE = "DEMO cierre histórico"
+
+
+def count_detail(amount, rnd):
+    """Reparte el efectivo contado en billetes y monedas (mismo formato que el arqueo de la app: 200x3;0.5x2)."""
+    cents = int(round(amount * 100))
+    parts = []
+    for d in [200, 100, 50, 20, 10, 5, 2, 1, 0.5, 0.2, 0.1]:
+        dc = int(round(d * 100))
+        n = cents // dc
+        if d >= 100 and n > 0 and rnd.random() < 0.5:
+            n = max(0, n - rnd.randint(0, n))  # no siempre hay billetes grandes
+        if n:
+            parts.append(f"{d:g}x{n}")
+            cents -= n * dc
+    return ";".join(parts)
+
+
+def seed_cash_history(days=45):
+    """Turnos de caja ya cerrados en días pasados, por sucursal, con ventas, gastos, ingresos y arqueo
+    (la mayoría cuadra; algunos con faltante o sobrante) para ver el reporte de cajas por día."""
+    if sql(f"select count(*) from cash_sessions where notes = '{CASH_NOTE}'") != "0":
+        print("historial de cajas: ya existe")
+        return
+    company = sql("select id from companies order by id limit 1")
+    branches = [int(x) for x in sql(f"select id from branches where company_id = {company} and active order by is_main desc, id").split()]
+    rnd = random.Random(2026)
+    sale_no = 0
+    created = 0
+    for back in range(days, 0, -1):
+        day = TODAY - timedelta(days=back)
+        if day.weekday() == 6:  # domingo cerrado
+            continue
+        for bi, branch in enumerate(branches):
+            if bi > 0 and rnd.random() < 0.15:  # a veces la sucursal no abre
+                continue
+            opened = datetime.combine(day, time(8, 30)) + timedelta(minutes=rnd.randint(0, 75))
+            closed = datetime.combine(day, time(19, 0)) + timedelta(minutes=rnd.randint(0, 120))
+            opening = rnd.choice([100, 150, 200, 300, 500])
+            cashier = CASHIERS[(bi + back) % len(CASHIERS)]
+            span = int((closed - opened).total_seconds() // 60) - 10
+            moves = []
+
+            def add(kind, direction, method, amount, desc, account=None, ref=None, active=True):
+                at = opened + timedelta(minutes=rnd.randint(5, span))
+                moves.append((at, kind, direction, method, round(amount, 2), desc, ref, account, active))
+
+            for _ in range(rnd.randint(4, 14) if bi == 0 else rnd.randint(2, 8)):
+                sale_no += 1
+                who = f"{rnd.choice(NAMES)} {rnd.choice(['Quispe', 'Mamani', 'Flores', 'Huamán', 'Rojas', 'Torres', 'Díaz'])}"
+                method = rnd.choice(SALE_METHODS)
+                amount = rnd.choice([rnd.uniform(120, 600), rnd.uniform(600, 1800), rnd.uniform(1800, 3200)])
+                add("COBRO", "I", method, amount, f"Cobro venta mostrador CH-{sale_no:05d} · {who}",
+                    ref=None if method == "EFECTIVO" else f"OP{rnd.randint(100000, 999999)}")
+            for _ in range(rnd.randint(1, 4)):
+                desc, acc, lo, hi = rnd.choice(DAY_EXPENSES)
+                add("GASTO", "E", "EFECTIVO" if rnd.random() < 0.8 else "YAPE_PLIN", rnd.uniform(lo, hi), desc, acc)
+            if rnd.random() < 0.35:
+                desc, acc, lo, hi = rnd.choice(DAY_INCOMES)
+                add("INGRESO", "I", "EFECTIVO", rnd.uniform(lo, hi), desc, acc)
+            if rnd.random() < 0.2:
+                add("PAGO_PROVEEDOR", "E", rnd.choice(["EFECTIVO", "TRANSFERENCIA"]), rnd.uniform(150, 900),
+                    "DEMO Pago a proveedor · adelanto de fardos")
+            # De vez en cuando se anula un cobro (queda el original inactivo y su contrapartida)
+            if rnd.random() < 0.12:
+                cobros = [i for i, m in enumerate(moves) if m[1] == "COBRO"]
+                i = rnd.choice(cobros)
+                at, kind, direction, method, amount, desc, ref, account, _ = moves[i]
+                moves[i] = (at, kind, direction, method, amount, desc, ref, account, False)
+                moves.append((at + timedelta(minutes=3), "ANULACION", "E", method, amount, "Anulación · " + desc, ref, None, True))
+
+            cash_in = sum(m[4] for m in moves if m[3] == "EFECTIVO" and m[2] == "I")
+            cash_out = sum(m[4] for m in moves if m[3] == "EFECTIVO" and m[2] == "E")
+            expected = round(opening + cash_in - cash_out, 2)
+            r = rnd.random()
+            diff = 0.0 if r < 0.68 else round(-rnd.choice([rnd.uniform(0.1, 5), rnd.uniform(5, 60)]), 2) if r < 0.9 \
+                else round(rnd.uniform(0.1, 20), 2)
+            counted = round(expected + diff, 2)
+            note = CASH_NOTE + ("" if diff == 0 else " · faltante en el arqueo" if diff < 0 else " · sobrante en el arqueo")
+            values = ",".join(
+                f"({q(m[0])}, {q(m[1])}, {q(m[2])}, {q(m[3])}, {m[4]}, {q(m[5])}, {q(m[6])}, {q(m[7])}, {q(cashier)}, {str(m[8]).lower()}, {q(m[0])})"
+                for m in sorted(moves))
+            sql(f"""begin;
+with s as (
+  insert into cash_sessions (code, opened_at, opened_by, opening_amount, closed_at, closed_by, expected_cash, counted_cash,
+                             difference, count_detail, status, notes, active, created_at, updated_at, company_id, branch_id)
+  values ('TMP-' || substr(md5(random()::text), 1, 20), {q(opened)}, {q(cashier)}, {opening}, {q(closed)}, {q(cashier)}, {expected}, {counted},
+          {round(counted - expected, 2)}, {q(count_detail(counted, rnd))}, 'CERRADA', {q(note)}, true, {q(opened)}, {q(closed)},
+          {company}, {branch})
+  returning id)
+insert into cash_movements (session_id, movement_date, type, direction, method, amount, description, reference, account_code,
+                            created_by, active, created_at, company_id)
+select s.id, v.at::timestamp, v.type, v.dir, v.method, v.amount, v.descr, v.ref, v.acc, v.cby, v.act, v.cat::timestamp, {company}
+from s, (values {values}) as v(at, type, dir, method, amount, descr, ref, acc, cby, act, cat);
+update cash_sessions set code = 'CAJ-' || lpad(id::text, 6, '0') where code like 'TMP-%';
+commit;""")
+            created += 1
+    print(f"historial de cajas: {created} turnos cerrados en {days} días")
+
+
+if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "cajas":
+    seed_cash_history()
+    sys.exit(0)
 
 if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] in ("gallery", "details"):
     seed_details()

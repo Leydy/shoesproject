@@ -67,4 +67,12 @@ public class CashController {
     public ApiResponse<SessionResponse> session(@PathParam("id") Long id) {
         return ApiResponse.success("Turno de caja", service.session(id));
     }
+
+    /** Reporte de cajas de un día (todas las sucursales si no se indica una) y resumen del mes. */
+    @GET
+    @Path("/report")
+    @RolesAllowed(Roles.ADMIN)
+    public ApiResponse<DayReport> report(@QueryParam("date") LocalDate date, @QueryParam("branchId") Long branchId) {
+        return ApiResponse.success("Reporte de cajas", service.dayReport(date, branchId));
+    }
 }

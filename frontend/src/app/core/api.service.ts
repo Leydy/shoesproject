@@ -30,6 +30,7 @@ import {
   Category,
   ChatReply,
   ChatTurn,
+  CashDayReport,
   CheckoutRequest,
   Customer,
   Inquiry,
@@ -380,6 +381,9 @@ export class ApiService {
   }
   cashSession(id: number) {
     return this.get<CashSession>(`/cash/sessions/${id}`);
+  }
+  cashReport(date: string, branchId: number | null) {
+    return this.get<CashDayReport>('/cash/report', { date, branchId });
   }
 
   // ---- Contabilidad

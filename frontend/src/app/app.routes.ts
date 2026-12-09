@@ -124,6 +124,10 @@ export const routes: Routes = [
         loadComponent: () => import('./domains/admin/accounting/cash-page').then((m) => m.CashPage),
       },
       {
+        path: 'cash-report',
+        loadComponent: () => import('./domains/admin/accounting/cash-report-page').then((m) => m.CashReportPage),
+      },
+      {
         path: 'price-lists',
         loadComponent: () => import('./domains/admin/pricing/price-lists-page').then((m) => m.PriceListsPage),
       },

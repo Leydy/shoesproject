@@ -763,6 +763,37 @@ export interface CashSession {
   movements: CashMovement[];
 }
 
+/** Reporte de cajas: un día del mes. */
+export interface CashDaySummary {
+  date: string;
+  sessions: number;
+  open: number;
+  income: number;
+  outcome: number;
+  difference: number;
+}
+
+/** Reporte de cajas de un día (GET /cash/report). */
+export interface CashDayReport {
+  date: string;
+  branchId: number | null;
+  sessions: number;
+  closed: number;
+  open: number;
+  openingAmount: number;
+  cashIn: number;
+  cashOut: number;
+  expectedCash: number;
+  countedCash: number;
+  difference: number;
+  income: number;
+  outcome: number;
+  netByMethod: Partial<Record<PaymentMethod, number>>;
+  totalsByType: Partial<Record<CashMovementType, number>>;
+  sessionList: CashSession[];
+  month: CashDaySummary[];
+}
+
 export type AccountType = 'ACTIVO' | 'PASIVO' | 'PATRIMONIO' | 'INGRESO' | 'GASTO' | 'COSTO' | 'ORDEN';
 export const ACCOUNT_TYPES: AccountType[] = ['ACTIVO', 'PASIVO', 'PATRIMONIO', 'INGRESO', 'GASTO', 'COSTO', 'ORDEN'];
 

@@ -6,6 +6,7 @@ import pe.shoesproject.cash.domain.entities.CashSessionStatus;
 import pe.shoesproject.purchasing.domain.entities.PaymentMethod;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
@@ -53,5 +54,28 @@ public final class CashDtos {
             Map<CashMovementType, BigDecimal> totalsByType,
             List<MovementResponse> movements,
             Long branchId, String branchName) {
+    }
+
+    // ------------------------------------------------------------ reporte de cajas por día
+
+    /** Un día del mes en el reporte: cuántos turnos hubo y cómo cerraron. */
+    public record DaySummary(LocalDate date, int sessions, int open, BigDecimal income, BigDecimal outcome,
+                             BigDecimal difference) {
+    }
+
+    /**
+     * Reporte de un día: todos los turnos abiertos ese día (de una sucursal o de todas) con su arqueo y movimientos,
+     * los totales del día y el resumen de cada día del mes para navegar.
+     */
+    public record DayReport(
+            LocalDate date, Long branchId, int sessions, int closed, int open,
+            BigDecimal openingAmount, BigDecimal cashIn, BigDecimal cashOut, BigDecimal expectedCash,
+            BigDecimal countedCash, BigDecimal difference,
+            /** Ingresos y egresos de todos los medios de pago. */
+            BigDecimal income, BigDecimal outcome,
+            Map<PaymentMethod, BigDecimal> netByMethod,
+            Map<CashMovementType, BigDecimal> totalsByType,
+            List<SessionResponse> sessionList,
+            List<DaySummary> month) {
     }
 }

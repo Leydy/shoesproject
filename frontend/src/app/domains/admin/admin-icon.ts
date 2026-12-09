@@ -83,6 +83,7 @@ const BY_LINK: Record<string, string> = {
   '/admin/purchases': 'cart',
   '/admin/payables': 'calendar',
   '/admin/cash': 'cash',
+  '/admin/cash-report': 'calendar',
   '/admin/sunat': 'doc',
   '/admin/company': 'building',
   '/admin/users': 'user',
