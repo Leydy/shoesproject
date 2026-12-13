@@ -1,0 +1,7 @@
+{
+  "/api": {
+    "target": "https://importacionback.imperiumse.com",
+    "secure": true,
+    "changeOrigin": true
+  }
+}
