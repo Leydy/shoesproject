@@ -2,6 +2,7 @@ import { HttpClient } from '@angular/common/http';
 import { computed, inject, Injectable, signal } from '@angular/core';
 import { Router } from '@angular/router';
 import { map, Observable, of, shareReplay, switchMap, tap } from 'rxjs';
+import { API } from '../api.service';
 import { ApiResponse, AuthResponse, MenuSection, User } from '../models';
 
 const TOKEN_KEY = 'shoes.token';
@@ -41,7 +42,7 @@ export class AuthService {
 
   login(email: string, password: string) {
     return this.http
-      .post<ApiResponse<AuthResponse>>('/api/v1/auth/login', { email, password })
+      .post<ApiResponse<AuthResponse>>(`${API}/auth/login`, { email, password })
       .pipe(
         map((r) => r.data),
         tap((auth) => {
@@ -59,7 +60,7 @@ export class AuthService {
     const cached = this._menu();
     if (cached && !force) return of(cached);
     if (!this.menuRequest || force) {
-      this.menuRequest = this.http.get<ApiResponse<MenuSection[]>>('/api/v1/auth/menu').pipe(
+      this.menuRequest = this.http.get<ApiResponse<MenuSection[]>>(`${API}/auth/menu`).pipe(
         map((r) => r.data),
         tap((m) => this._menu.set(m)),
         shareReplay(1),

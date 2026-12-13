@@ -2,7 +2,7 @@ import { HttpEventType, HttpResponse } from '@angular/common/http';
 import { Component, DestroyRef, effect, inject, input, output, signal, untracked } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { concatMap, filter, from, last, map, Observable, of } from 'rxjs';
-import { ApiService, errorMessage } from '../../../core/api.service';
+import { ApiService, errorMessage, mediaUrl } from '../../../core/api.service';
 import { ApiResponse, BaleImage } from '../../../core/models';
 import { ConfirmDialog } from '../../../shared/list';
 import { Tooltip } from '../../../shared/ui/tooltip';
@@ -387,7 +387,7 @@ export class BaleImagesEditor {
   private setFromServer(list: BaleImage[], emit: boolean) {
     const queued = this.items().filter((i) => !i.id);
     this.items.set([
-      ...list.map((b) => ({ key: 's' + b.id, id: b.id, url: b.url, source: b.source, fileName: b.fileName })),
+      ...list.map((b) => ({ key: 's' + b.id, id: b.id, url: mediaUrl(b.url), source: b.source, fileName: b.fileName })),
       ...queued,
     ]);
     if (emit) this.changed.emit(list);

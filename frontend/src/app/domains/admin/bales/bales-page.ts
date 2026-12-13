@@ -2,7 +2,7 @@ import { CurrencyPipe, DecimalPipe } from '@angular/common';
 import { Component, computed, DestroyRef, effect, inject, OnInit, signal, untracked, viewChild } from '@angular/core';
 import { FormBuilder, FormsModule, ReactiveFormsModule, Validators } from '@angular/forms';
 import { catchError, forkJoin, map, of, switchMap, throwError } from 'rxjs';
-import { ApiService, errorMessage } from '../../../core/api.service';
+import { ApiService, errorMessage, mediaUrl } from '../../../core/api.service';
 import { AuthService } from '../../../core/auth/auth.service';
 import { BranchService } from '../../../core/branch.service';
 import { downloadCsv } from '../../../core/csv';
@@ -152,7 +152,7 @@ const STOCK_LABEL: Record<string, string> = { IN: 'Con stock', OUT: 'Sin stock',
                   <td>
                     <div class="flex items-center gap-3">
                       @if (b.imageUrl) {
-                        <img [src]="b.imageUrl" alt="" class="h-9 w-9 shrink-0 rounded border border-stone-200 object-cover" loading="lazy" />
+                        <img [src]="media(b.imageUrl)" alt="" class="h-9 w-9 shrink-0 rounded border border-stone-200 object-cover" loading="lazy" />
                       } @else {
                         <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded border border-stone-200 bg-stone-50 text-stone-400"><app-admin-icon name="cube" cls="h-4 w-4" /></span>
                       }
@@ -629,6 +629,8 @@ export class BalesPage implements OnInit {
       this.reload();
     }
   }
+
+  protected readonly media = mediaUrl;
 
   /** La principal de la galería es la imageUrl del fardo (así guardar el formulario no la cambia). */
   protected onImagesChanged(list: BaleImage[]) {

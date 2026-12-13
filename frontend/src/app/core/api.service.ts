@@ -1,3 +1,4 @@
+import { environment } from '../../environments/environment';
 import { HttpClient, HttpErrorResponse, HttpEvent, HttpParams } from '@angular/common/http';
 import { inject, Injectable } from '@angular/core';
 import { map, Observable } from 'rxjs';
@@ -125,7 +126,20 @@ import {
   PriceOption,
 } from './models';
 
-const API = '/api/v1';
+export const API = `${environment.apiOrigin}/api/v1`;
+
+/**
+ * URL para mostrar una imagen. Las subidas como archivo vienen del backend como ruta relativa
+ * (/api/v1/bales/images/{id}/file): se resuelven contra el mismo servidor que el API, para que funcionen
+ * también cuando el front y el backend están en dominios distintos. Las URLs externas no se tocan.
+ */
+export function mediaUrl(url: string): string;
+export function mediaUrl(url: string | null | undefined): string | null;
+export function mediaUrl(url: string | null | undefined): string | null {
+  if (!url) return null;
+  if (!url.startsWith('/api/')) return url;
+  return environment.apiOrigin + url;
+}
 
 type Query = Record<string, string | number | boolean | null | undefined>;
 

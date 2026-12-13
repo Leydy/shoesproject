@@ -2,7 +2,7 @@ import { CurrencyPipe, DatePipe } from '@angular/common';
 import { Component, computed, effect, inject, input, signal } from '@angular/core';
 import { FormBuilder, FormsModule, ReactiveFormsModule, Validators } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
-import { ApiService, errorMessage } from '../../core/api.service';
+import { ApiService, errorMessage, mediaUrl } from '../../core/api.service';
 import { Bale, Inquiry, Reservation } from '../../core/models';
 import { ShopService } from '../../core/shop.service';
 import { BaleCard } from './bale-card';
@@ -339,7 +339,7 @@ export class BaleDetailPage {
   readonly gallery = computed(() => {
     const list = this.images();
     const main = this.bale()?.imageUrl;
-    return list.length ? list : main ? [main] : [];
+    return list.length ? list : main ? [mediaUrl(main)] : [];
   });
   readonly mainImage = computed(() => this.gallery()[this.selected()] ?? this.gallery()[0] ?? null);
 
@@ -403,7 +403,7 @@ export class BaleDetailPage {
     this.images.set([]);
     this.selected.set(0);
     this.viewer.set(false);
-    this.api.baleImages(id).subscribe({ next: (list) => this.images.set(list.map((i) => i.url)), error: () => undefined });
+    this.api.baleImages(id).subscribe({ next: (list) => this.images.set(list.map((i) => mediaUrl(i.url))), error: () => undefined });
     this.api.bales({ active: true, size: 500 }).subscribe((page) => {
       const p = { content: this.shop.forStore(page.content) };
       const b = p.content.find((x) => x.id === id);

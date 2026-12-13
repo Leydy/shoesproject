@@ -1,5 +1,5 @@
 import { computed, effect, inject, Injectable, signal } from '@angular/core';
-import { ApiService } from './api.service';
+import { ApiService, mediaUrl } from './api.service';
 import { Bale, CustomerInfo, StoreInfo } from './models';
 
 /** Claves de localStorage por tienda: cada empresa tiene su propio carrito y favoritos. */
@@ -43,7 +43,8 @@ export class ShopService {
   /** Fotos del fardo: las de la galería o, si no tiene, su imagen principal. */
   photos(bale: Pick<Bale, 'id' | 'imageUrl'>): string[] {
     const list = this.gallery()[bale.id];
-    return list?.length ? list : bale.imageUrl ? [bale.imageUrl] : [];
+    if (list?.length) return list.map((u) => mediaUrl(u));
+    return bale.imageUrl ? [mediaUrl(bale.imageUrl)] : [];
   }
 
   // ---- favoritos

@@ -2,7 +2,7 @@ import { CurrencyPipe } from '@angular/common';
 import { Component, ElementRef, computed, effect, inject, signal, untracked, viewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
-import { ApiService } from '../../core/api.service';
+import { ApiService, mediaUrl } from '../../core/api.service';
 import { Bale, ChatCart, ChatOption, ChatTurn, ChatTurnType, Reservation } from '../../core/models';
 import { ShopService } from '../../core/shop.service';
 import { genderLabel, gradeLabel, miniMarkdown } from './ui';
@@ -307,7 +307,7 @@ export class ChatWidget {
   }
 
   photo(b: Bale): string | null {
-    return this.shop.photos(b)[0] ?? b.imageUrl ?? null;
+    return this.shop.photos(b)[0] ?? mediaUrl(b.imageUrl);
   }
 
   grade(b: Bale) {
